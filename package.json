@@ -1,12 +1,12 @@
 {
   "name": "codeflow-planner",
   "private": true,
-  "version": "0.4.0",
+  "version": "0.13.1",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "vite build --outDir plugin/dist --emptyOutDir && npm run build:server && node scripts/build-plugin.js",
-    "build:server": "esbuild src/main/mcp.js --bundle --platform=node --format=esm --target=node18 --outfile=plugin/build/mcp.js --banner:js=\"import { createRequire } from 'module'; const require = createRequire(import.meta.url);\" && cp src/infrastructure/extract_py.py plugin/build/",
+    "build:server": "esbuild src/main/mcp.js --bundle --platform=node --format=esm --target=node18 --outfile=plugin/build/mcp.js --banner:js=\"import { createRequire } from 'module'; const require = createRequire(import.meta.url);\" && cp src/infrastructure/extract_py.py plugin/build/ && esbuild src/main/canvasWatch.js --bundle --platform=node --format=esm --target=node18 --outfile=plugin/build/canvas-watch.js",
     "mcp": "node src/main/mcp.js",
     "test": "node --test test/",
     "check:arch": "node scripts/check-layers.js",

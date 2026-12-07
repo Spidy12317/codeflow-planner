@@ -14,10 +14,11 @@ import { classReport } from '../../application/usecases/classModel.js'
 import { checkPlan } from '../../application/usecases/checkPlan.js'
 import { planValidation } from '../../application/usecases/validatePlan.js'
 import { readExecution, revealExecution, setExecutionModel, setExecutionStatus, writeExecution } from '../../application/usecases/execution.js'
+import { answerBrief, approveBrief, decideBriefAssumption, readBrief, revealBrief, writeBrief } from '../../application/usecases/brief.js'
 
 const CHECK = 'Returns check (plan completeness: unwired new flows, unlinked calls, broken links, wrong change types); fix what it reports before presenting the plan.'
 
-const TOPICS = ['planning', 'format', 'layers', 'new-project', 'execution', 'validation']
+const TOPICS = ['brief', 'planning', 'format', 'layers', 'new-project', 'execution', 'validation']
 
 const json = (v) => ({ content: [{ type: 'text', text: typeof v === 'string' ? v : JSON.stringify(v) }] })
 const fail = (msg) => ({ content: [{ type: 'text', text: msg }], isError: true })
@@ -68,7 +69,8 @@ const Layers = z
   .object({ domain: z.array(z.string()), application: z.array(z.string()), adapters: z.array(z.string()), infrastructure: z.array(z.string()) })
   .partial()
 
-// session: { open(root?) → result, ctx() → { repo, extractor, workspace }, guide(topic) → text }
+// session: { open(root?) → result, ctx() → { repo, extractor, workspace }, guide(topic) → text,
+//            handled(threadIds?) → Claude has seen these canvas messages }
 export function registerTools(server, session) {
   const ctx = () => session.ctx()
   // Every plan write returns the completeness check, so it can't be skipped.
@@ -87,7 +89,7 @@ export function registerTools(server, session) {
 
   server.tool(
     'codeflow_guide',
-    'One part of the Codeflow protocol; read it once, right before that kind of work. planning: drafting or changing flows (includes format). format: the plan\'s JSON shape. layers, new-project, execution, validation.',
+    'One part of the Codeflow protocol; read it once, right before that kind of work. brief: brainstorming a new project or feature before any flow. planning: drafting or changing flows (includes format). format: the plan\'s JSON shape. layers, new-project, execution, validation.',
     { topic: z.enum(TOPICS) },
     run(({ topic }) => session.guide(topic)),
   )
@@ -113,8 +115,8 @@ export function registerTools(server, session) {
 
   server.tool(
     'codeflow_project',
-    'Change the plan\'s name, folders (the tabs) or Clean Architecture layer mapping (folder prefixes per layer; confirm it with the user first). scaffold: create the planned folders on disk as Python packages, only after the user approved a new project\'s plan.',
-    { name: z.string().optional(), folders: z.array(z.string()).optional(), layers: Layers.optional(), scaffold: z.boolean().optional() },
+    'Change the plan\'s name, folders (the tabs) or Clean Architecture layer mapping (folder prefixes per layer; confirm it with the user first). auto: the user\'s auto mode switch (only when they ask). scaffold: create the planned folders on disk as Python packages, only after the user approved a new project\'s plan.',
+    { name: z.string().optional(), folders: z.array(z.string()).optional(), layers: Layers.optional(), auto: z.boolean().optional(), scaffold: z.boolean().optional() },
     run(({ scaffold, ...args }) => {
       const updated = updateProject(ctx(), args)
       return scaffold ? { ...updated, scaffold: scaffoldProject(ctx()) } : updated
@@ -188,6 +190,59 @@ export function registerTools(server, session) {
     }),
   )
 
+  // Checked in the handler, not advertised in the tool schema (the shape is in the brief guide).
+  const Item = z.object({ id: z.string().optional(), text: z.string() })
+  const Brief = z.object({
+    title: z.string().optional(),
+    goal: z.string().optional(),
+    actors: z.array(z.object({ id: z.string().optional(), name: z.string(), desc: z.string().optional() })).optional(),
+    requirements: z.array(Item.extend({ kind: z.enum(['functional', 'non-functional']).optional(), priority: z.enum(['must', 'should', 'could']).optional() })).optional(),
+    assumptions: z.array(Item.extend({ status: z.enum(['open', 'confirmed', 'rejected']).optional(), note: z.string().optional() })).optional(),
+    constraints: z.array(Item).optional(),
+    outOfScope: z.array(Item).optional(),
+    questions: z.array(Item.extend({ why: z.string().optional(), options: z.array(z.string()).optional(), answer: z.string().optional() })).optional(),
+    diagrams: z
+      .array(
+        z.object({
+          id: z.string().optional(),
+          kind: z.enum(['overall', 'context', 'data', 'journey']),
+          style: z.enum(['flow', 'swimlane', 'sequence']).optional(),
+          title: z.string().optional(),
+          lanes: z.array(z.string()).optional(),
+          nodes: z.array(z.object({ id: z.string(), label: z.string(), type: z.enum(['actor', 'system', 'process', 'store', 'external', 'decision', 'start', 'end']).optional(), desc: z.string().optional(), lane: z.string().optional() })),
+          edges: z.array(z.object({ from: z.string(), to: z.string(), label: z.string().optional(), reply: z.boolean().optional() })),
+        }),
+      )
+      .optional(),
+  })
+
+  server.tool(
+    'codeflow_brief',
+    'The brief (the Discovery view on the canvas): requirements, assumptions, open questions and overview diagrams, settled with the user before any flow. Read codeflow_guide("brief") first: it has the shape. op read: the brief and what it still needs. write: replace it (keeps the user\'s answers and decisions; needs a new approval). answer: record an answer the user gave in chat (questionId, answer). assume: record the user\'s decision on an assumption (assumptionId, status, note?). approve: only when the user approves in chat. reveal: bring the Discovery view to the front.',
+    {
+      op: z.enum(['read', 'write', 'answer', 'assume', 'approve', 'reveal']),
+      brief: z.record(z.any()).optional(),
+      questionId: z.string().optional(),
+      answer: z.string().optional(),
+      assumptionId: z.string().optional(),
+      status: z.enum(['open', 'confirmed', 'rejected']).optional(),
+      note: z.string().optional(),
+    },
+    run(({ op, brief, questionId, answer, assumptionId, status, note }) => {
+      if (op === 'read') return readBrief(ctx())
+      if (op === 'write') {
+        if (!brief) throw new Error('write needs brief')
+        const parsed = Brief.safeParse(brief)
+        if (!parsed.success) throw new Error(`Invalid brief: ${parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}`)
+        return writeBrief(ctx(), parsed.data)
+      }
+      if (op === 'answer') return answerBrief(ctx(), { questionId, answer })
+      if (op === 'assume') return decideBriefAssumption(ctx(), { assumptionId, status, note })
+      if (op === 'approve') return approveBrief(ctx())
+      return revealBrief(ctx())
+    }),
+  )
+
   server.tool(
     'codeflow_edit',
     `Change one folder tab. flow: create or replace a whole flow (matched by flow.id), for a new flow or a large rewrite. edits: targeted edits, applied all-or-nothing; set {status:"in_progress"} to track implementation, insert/append to add steps or lines, remove to delete. Pass one of flow or edits. The plan's JSON shape is in codeflow_guide("format"); read codeflow_guide("planning") before planning a change. ${CHECK}`,
@@ -208,13 +263,18 @@ export function registerTools(server, session) {
       threadId: z.string().optional(),
       folder: z.string().optional(),
       ref: z.string().optional(),
-      view: z.enum(['flows', 'classes', 'execution']).optional().describe('for a new thread on a class or task'),
+      view: z.enum(['flows', 'classes', 'execution', 'brief', 'chat']).optional().describe('for a new thread on a class, task or brief item; chat: the canvas chat'),
       resolve: z.boolean().optional(),
     },
     run(({ op, include, ...args }) => {
-      if (op !== 'reply') return listMessages(ctx(), include)
+      if (op !== 'reply') {
+        const list = listMessages(ctx(), include)
+        session.handled?.(list.map((t) => t.threadId))
+        return list
+      }
       if (!args.text) throw new Error('reply needs text')
       const { thread } = postMessage(ctx(), { ...args, author: 'claude' })
+      session.handled?.([thread.id])
       return { ok: true, threadId: thread.id, status: thread.status }
     }),
   )

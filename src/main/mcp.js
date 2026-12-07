@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { registerTools } from '../adapters/mcp/tools.js'
+import { agentOf } from '../adapters/mcp/agent.js'
 import { openProject } from '../application/usecases/openProject.js'
 import { PLAN_FORMAT } from '../domain/plan/format.js'
 import { createFsPlanRepository } from '../infrastructure/fsPlanRepository.js'
@@ -82,13 +83,21 @@ const session = {
     if (!session.ui) {
       if (!STATIC_DIR) throw new Error('Canvas not built: run npm run build in the codeflow-planner repo')
       session.ui = await startUiServer(ctx, { staticDir: STATIC_DIR })
-      fs.writeFileSync(sessionFile, JSON.stringify({ url: session.ui.url, pid: process.pid, started: new Date().toISOString() }) + '\n')
+      // claudePid: the agent process that owns this canvas; its canvas watcher checks it.
+      fs.writeFileSync(sessionFile, JSON.stringify({ url: session.ui.url, pid: process.pid, claudePid: process.ppid, started: new Date().toISOString() }) + '\n')
+      session.ui.api.setAgent(agentOf(server.server.getClientVersion?.()?.name))
       if (browser && !process.env.CODEFLOW_NO_BROWSER) opened = openUrl(session.ui.url)
     }
     // Send the protocol once per session unless the caller already has it (the /codeflow skill).
     const sendProtocol = protocol ?? !session.protocolSent
     if (sendProtocol) session.protocolSent = true
     return { ...result, url: session.ui.url, browserOpened: opened, ...(other && { otherSessionUrl: other }), ...(sendProtocol && { protocol: PROTOCOL }) }
+  },
+
+  // Claude read or answered these canvas threads (all of them when ids is omitted): don't
+  // wake it for them again.
+  handled(ids) {
+    session.ui?.api.inbox.drop(ids)
   },
 
   async closeUi() {
@@ -114,7 +123,7 @@ function isAlive(pid) {
   }
 }
 
-const server = new McpServer({ name: 'codeflow', version: '0.4.0' }, { instructions: INSTRUCTIONS })
+const server = new McpServer({ name: 'codeflow', version: '0.13.1' }, { instructions: INSTRUCTIONS })
 registerTools(server, session)
 server.prompt('codeflow', 'Open this repo\'s code-flow plan and follow the Codeflow working protocol.', () => ({
   messages: [{ role: 'user', content: { type: 'text', text: PROTOCOL } }],

@@ -1,6 +1,10 @@
 import { describeRef } from '../../domain/plan/model.js'
 import { addMessage, awaitingClaude, setThreadStatus } from '../../domain/plan/threads.js'
 
+const VIEW_ITEM = { classes: 'class', execution: 'task', brief: 'brief item' }
+export const aboutThread = (t, tabs) =>
+  t.view === 'chat' ? 'canvas chat' : t.view && t.view !== 'flows' ? `${VIEW_ITEM[t.view] || t.view} ${t.ref}` : describeRef(tabs[t.folder], t.ref) || 'general'
+
 const PICK = { awaiting: awaitingClaude, open: (t) => t.status === 'open', all: () => true }
 
 // Threads with the node each one is about. Default: waiting for Claude's reply.
@@ -14,7 +18,7 @@ export function listMessages({ repo }, include = 'awaiting') {
       folder: t.folder,
       view: t.view,
       ref: t.ref,
-      about: t.view && t.view !== 'flows' ? `${t.view === 'classes' ? 'class' : 'task'} ${t.ref}` : describeRef(tabs[t.folder], t.ref) || 'general',
+      about: aboutThread(t, tabs),
       status: t.status,
       messages: t.messages.map((m) => ({ from: m.author, text: m.text, at: m.at })),
     }))

@@ -11,14 +11,18 @@ import { threadState } from './Threads.jsx'
 import { FlowsView } from './views/flows/FlowsView.jsx'
 import { ClassesView } from './views/classes/ClassesView.jsx'
 import { ExecutionView } from './views/execution/ExecutionView.jsx'
+import { BriefView } from './views/brief/BriefView.jsx'
+import { ChatPanel, ChatToggle } from './Chat.jsx'
 
 // Workbench shell, laid out like VS Code: activity bar | side bar | editor | inspector,
 // status bar below. The Execution view stays hidden until it is asked for (settings menu,
-// ?view=execution, or Claude revealing it).
+// ?view=execution, or Claude revealing it). The Brief is always there; a new project opens on it.
 
-const VIEWS = ['flows', 'classes', 'messages', 'execution']
+const VIEWS = ['brief', 'flows', 'classes', 'messages', 'execution']
+const KEY_VIEW = { 0: 'brief', 1: 'flows', 2: 'classes', 3: 'messages', 4: 'execution' }
 const SIDE = { min: 180, max: 560, initial: 280 }
 const INSPECTOR = { min: 280, max: 640, initial: 340 }
+const CHAT = { min: 300, max: 720, initial: 380 }
 const ACTIVITY_W = 48
 const emptyExecution = { visible: false, orchestrator: { notes: '' }, agents: [], tasks: [] }
 
@@ -42,13 +46,17 @@ export default function App() {
   const [fontsReady, setFontsReady] = useState(false)
   const classes = useDoc('classes')
   const execution = useDoc('execution')
+  const brief = useDoc('brief')
   const [requests, setRequests] = useState({})
-  const asked = useMemo(() => new URLSearchParams(location.search).get('view') === 'execution', [])
+  const initialView = useMemo(() => new URLSearchParams(location.search).get('view'), [])
+  const asked = initialView === 'execution'
   const [sideW, setSideW] = usePersisted('side-width', SIDE.initial)
   const [inspW, setInspW] = usePersisted('inspector-width', INSPECTOR.initial)
   const [sideHidden, setSideHidden] = usePersisted('side-hidden', false)
   const [palette, setPalette] = useState(false)
   const [help, setHelp] = useState(false)
+  const [chatOpen, setChatOpen] = usePersisted('chat-open', false)
+  const [chatW, setChatW] = usePersisted('chat-width', CHAT.initial)
 
   useEffect(() => {
     loadFonts().then(() => setFontsReady(true))
@@ -67,6 +75,16 @@ export default function App() {
     if (wasVisible.current === false && v) setView('execution')
     wasVisible.current = !!v
   }, [execution.doc, setView])
+
+  // Open on a brief that still needs work (unless the URL asked for a view), and jump to it
+  // when Claude reveals it (visible = Claude has put it in front of the user).
+  const briefSeen = useRef(null)
+  useEffect(() => {
+    if (brief.doc === undefined) return
+    const v = !!brief.doc?.visible
+    if (briefSeen.current === null ? v && brief.doc.status !== 'approved' && !initialView : briefSeen.current === false && v) setView('brief')
+    briefSeen.current = v
+  }, [brief.doc, initialView, setView])
 
   // Cross-view navigation: { view, folder?, ref?, flow? }
   const navigate = useCallback(
@@ -107,7 +125,7 @@ export default function App() {
     setView(visible ? 'execution' : 'flows')
   }, [execDoc, execution, setView])
 
-  // Global shortcuts: ⌘K palette, ⌘1–4 views, ⌘B side bar, ? shortcut list.
+  // Global shortcuts: ⌘K palette, ⌘0–4 views, ⌘B side bar, ⌥⌘B chat, ? shortcut list.
   const keys = useRef({})
   keys.current = { onView, execVisible }
   useEffect(() => {
@@ -118,6 +136,12 @@ export default function App() {
         return
       }
       if (!(e.metaKey || e.ctrlKey)) return
+      // ⌥ changes e.key on macOS (⌥B → ∫), so match the physical key.
+      if (e.altKey && e.code === 'KeyB') {
+        e.preventDefault()
+        setChatOpen((o) => !o)
+        return
+      }
       const k = e.key.toLowerCase()
       if (k === 'k' || (k === 'p' && e.shiftKey)) {
         e.preventDefault()
@@ -125,8 +149,8 @@ export default function App() {
       } else if (k === 'b') {
         e.preventDefault()
         setSideHidden((h) => !h)
-      } else if (/^[1-4]$/.test(k)) {
-        const v = VIEWS[Number(k) - 1]
+      } else if (/^[0-4]$/.test(k)) {
+        const v = KEY_VIEW[k]
         if (v === 'execution' && !keys.current.execVisible) return
         e.preventDefault()
         setView(v)
@@ -135,7 +159,7 @@ export default function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [setView, setSideHidden])
+  }, [setView, setSideHidden, setChatOpen])
 
   // Everything the palette can jump to or run.
   const paletteItems = useMemo(() => {
@@ -150,7 +174,9 @@ export default function App() {
       { id: 'a:theme', group: 'Actions', label: `Theme: switch to ${THEMES[(THEMES.indexOf(mode) + 1) % THEMES.length]}`, run: () => setMode(THEMES[(THEMES.indexOf(mode) + 1) % THEMES.length]) },
       { id: 'a:classes', group: 'Actions', label: 'Refresh classes from code', run: () => (setView('classes'), refreshClasses()) },
       { id: 'a:exec', group: 'Actions', label: execVisible ? 'Hide execution plan' : 'Show execution plan', run: toggleExecution },
-      { id: 'a:panels', group: 'Actions', label: 'Reset panel sizes', run: () => (setSideW(SIDE.initial), setInspW(INSPECTOR.initial)) },
+      { id: 'a:auto', group: 'Actions', label: `Auto mode: turn ${plan.project?.auto ? 'off' : 'on'}`, run: () => plan.setAuto(!plan.project?.auto) },
+      { id: 'a:panels', group: 'Actions', label: 'Reset panel sizes', run: () => (setSideW(SIDE.initial), setInspW(INSPECTOR.initial), setChatW(CHAT.initial)) },
+      { id: 'a:chat', group: 'Actions', label: chatOpen ? 'Close chat' : 'Chat with the agent', run: () => setChatOpen(!chatOpen) },
       { id: 'a:keys', group: 'Actions', label: 'Keyboard shortcuts', hint: '?', run: () => setHelp(true) },
     )
     for (const f of plan.project?.folders || []) {
@@ -161,9 +187,11 @@ export default function App() {
     for (const c of classes.doc?.classes || []) out.push({ id: `c:${c.id}`, group: 'Classes', label: c.name, hint: c.file, run: () => navigate({ view: 'classes', ref: c.id }) })
     if (execVisible) for (const t of execDoc.tasks || []) out.push({ id: `t:${t.id}`, group: 'Tasks', label: t.title, hint: t.status, run: () => navigate({ view: 'execution', ref: t.id }) })
     return out
-  }, [palette, execVisible, sideHidden, mode, plan.project, plan.tabs, classes.doc, execDoc, onView, setSideHidden, setMode, setView, refreshClasses, toggleExecution, navigate, setSideW, setInspW])
+  }, [palette, chatOpen, setChatOpen, execVisible, plan.setAuto, sideHidden, mode, plan.project, plan.tabs, classes.doc, execDoc, onView, setSideHidden, setMode, setView, refreshClasses, toggleExecution, navigate, setSideW, setInspW, setChatW])
 
+  const openQuestions = (brief.doc?.questions || []).filter((q) => !q.answer?.trim()).length
   const items = [
+    { view: 'brief', badge: openQuestions && brief.doc?.status !== 'approved' ? { n: openQuestions, tone: 'waiting', desc: `${openQuestions} question${openQuestions > 1 ? 's' : ''} for you` } : null },
     { view: 'flows' },
     { view: 'classes', badge: findings?.errors ? { n: findings.errors, tone: 'error', desc: `${findings.errors} dependency-rule errors` } : null },
     {
@@ -184,7 +212,7 @@ export default function App() {
   }
 
   return (
-    <div className="workbench">
+    <div className={`workbench ${chatOpen ? 'chat-open' : ''}`} style={{ '--chat-w': `${chatW}px` }}>
       {plan.connection === 'ended' && (
         <div className="ended" role="status">
           The agent session that owned this canvas has ended. Changes are no longer saved. Run <code>/codeflow</code> again to reopen it.
@@ -201,13 +229,17 @@ export default function App() {
             setMode={setMode}
             executionVisible={execVisible}
             onToggleExecution={toggleExecution}
+            auto={plan.project?.auto}
+            onToggleAuto={() => plan.setAuto(!plan.project?.auto)}
           />
         }
       />
       <div className={`wb-main view-${view} ${sideHidden ? 'side-hidden' : ''}`} style={{ '--side-w': `${sideW}px`, '--insp-w': `${inspW}px` }}>
         {!sideHidden && <Resizer edge="left" width={sideW} setWidth={setSideW} {...SIDE} offset={ACTIVITY_W} label="Side bar" />}
         <Resizer edge="right" width={inspW} setWidth={setInspW} {...INSPECTOR} label="Inspector" />
-        {!fontsReady || !plan.project ? null : view === 'flows' || view === 'messages' ? (
+        {!fontsReady || !plan.project ? null : view === 'brief' ? (
+          <BriefView doc={brief.doc} save={brief.save} project={plan.project} setAuto={plan.setAuto} theme={resolved} chatOpen={chatOpen} onOpenChat={() => setChatOpen(true)} threads={plan.threads} onSend={plan.sendMessage} onThreadStatus={plan.setThreadStatus} />
+        ) : view === 'flows' || view === 'messages' ? (
           <FlowsView plan={plan} theme={resolved} side={view === 'messages' ? 'messages' : 'explorer'} request={requests.flows} findings={findings} onNavigate={navigate} onView={setView} />
         ) : view === 'classes' ? (
           <ClassesView doc={classes.doc} setDoc={classes.setDoc} plan={plan} theme={resolved} request={requests.classes} onNavigate={navigate} />
@@ -224,7 +256,16 @@ export default function App() {
         onFindings={() => setView('classes')}
         onMessages={() => setView('messages')}
         onPalette={() => setPalette(true)}
+        sideHidden={sideHidden}
+        onToggleSide={() => setSideHidden((h) => !h)}
+        chat={<ChatToggle open={chatOpen} onToggle={() => setChatOpen(!chatOpen)} threads={plan.threads} connection={plan.connection} />}
       />
+      {chatOpen && (
+        <>
+          <Resizer edge="right" width={chatW} setWidth={setChatW} {...CHAT} label="Chat" className="rz-chat" />
+          <ChatPanel threads={plan.threads} onSend={plan.sendMessage} connection={plan.connection} onClose={() => setChatOpen(false)} />
+        </>
+      )}
       {palette && <CommandPalette items={paletteItems} onClose={() => setPalette(false)} />}
       {help && <ShortcutsHelp onClose={() => setHelp(false)} />}
       <TooltipLayer />

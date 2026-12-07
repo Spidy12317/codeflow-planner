@@ -2,10 +2,17 @@ import { useEffect, useRef, useState } from 'react'
 import { THEMES } from './useTheme.js'
 import { tip } from './tooltip.jsx'
 import { CHANGE_LETTER } from '../../domain/plan/change.js'
+import { AgentName, agentName, useLink } from './agent.js'
 
 // VS Code-style workbench pieces: activity bar, side bar tree rows, status bar, settings menu.
 
 const ICONS = {
+  brief: (
+    <>
+      <path d="M9 17.5h6M10 20.5h4" />
+      <path d="M12 3a6 6 0 0 0-3.6 10.8c.6.5 1 1.2 1 2V16h5.2v-.2c0-.8.4-1.5 1-2A6 6 0 0 0 12 3z" />
+    </>
+  ),
   flows: (
     <path d="M6 3h6v4H6zM12 17h6v4h-6zM3 10h6v4H3zM9 5H7.5A1.5 1.5 0 0 0 6 6.5V10M9 12h3a1.5 1.5 0 0 1 1.5 1.5V17" />
   ),
@@ -27,6 +34,18 @@ const ICONS = {
       <path d="M12 7.2V12M5 15.8V13.5h14v2.3M12 12v3.8" />
     </>
   ),
+  'panel-left': (
+    <>
+      <rect x="3.5" y="4.5" width="17" height="15" rx="2" />
+      <path d="M9.5 4.5v15" />
+    </>
+  ),
+  'panel-right': (
+    <>
+      <rect x="3.5" y="4.5" width="17" height="15" rx="2" />
+      <path d="M14.5 4.5v15" />
+    </>
+  ),
   settings: (
     <>
       <circle cx="12" cy="12" r="3" />
@@ -35,15 +54,16 @@ const ICONS = {
   ),
 }
 
-export function Icon({ name }) {
+export function Icon({ name, size = 22 }) {
   return (
-    <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       {ICONS[name]}
     </svg>
   )
 }
 
 export const VIEW_INFO = {
+  brief: { label: 'Discovery', keys: '⌘0', desc: 'Work out what to build: goal, questions, assumptions, requirements and overview diagrams' },
   flows: { label: 'Flows', keys: '⌘1', desc: 'Code flow per folder: steps, panels, status' },
   classes: { label: 'Classes (UML)', keys: '⌘2', desc: 'Class diagram with dependency-rule and SOLID checks' },
   messages: { label: 'Messages', keys: '⌘3', desc: 'Threads between you and Claude' },
@@ -78,7 +98,7 @@ export function ActivityBar({ items, view, sideHidden, onView, settings }) {
   )
 }
 
-export function SettingsMenu({ mode, setMode, executionVisible, onToggleExecution }) {
+export function SettingsMenu({ mode, setMode, executionVisible, onToggleExecution, auto, onToggleAuto }) {
   const [open, setOpen] = useState(false)
   const ref = useRef(null)
   useEffect(() => {
@@ -89,7 +109,7 @@ export function SettingsMenu({ mode, setMode, executionVisible, onToggleExecutio
   }, [open])
   return (
     <div className="settings" ref={ref}>
-      <button className={`act-btn ${open ? 'on' : ''}`} onClick={() => setOpen((v) => !v)} aria-label="Settings" aria-expanded={open} {...tip('Settings', { desc: 'Theme, execution plan view', side: 'right' })}>
+      <button className={`act-btn ${open ? 'on' : ''}`} onClick={() => setOpen((v) => !v)} aria-label="Settings" aria-expanded={open} {...tip('Settings', { desc: 'Theme, execution plan view, auto mode', side: 'right' })}>
         <Icon name="settings" />
       </button>
       {open && (
@@ -114,6 +134,20 @@ export function SettingsMenu({ mode, setMode, executionVisible, onToggleExecutio
           >
             <span className="menu-check">{executionVisible ? '✓' : ''}</span>
             Show execution plan
+          </button>
+          <div className="menu-sep" />
+          <button
+            className="menu-item"
+            role="menuitemcheckbox"
+            aria-checked={!!auto}
+            onClick={() => {
+              onToggleAuto()
+              setOpen(false)
+            }}
+            {...tip('Auto mode', { desc: 'Claude approves its own flows and implements without waiting for your review. Off by default.', side: 'right' })}
+          >
+            <span className="menu-check">{auto ? '✓' : ''}</span>
+            Auto mode
           </button>
         </div>
       )}
@@ -200,20 +234,29 @@ export function TreeRow({ depth = 0, label, title, tipDesc, mono, icon, open, tw
 const SAVE_LABEL = { saved: 'Saved', saving: 'Saving…', error: 'Not saved' }
 
 const CONN = {
-  live: ['Live', 'Connected to the agent session. Changes from Claude appear as they happen.'],
+  live: ['Live', 'Connected to the agent session. Changes the agent makes appear as they happen.'],
   connecting: ['Connecting…', 'Waiting for the agent session.'],
-  ended: ['Session ended', 'The agent session that owned this canvas is over. Run /codeflow again.'],
+  ended: ['Session ended', 'The agent session that owned this canvas is over. Open Codeflow again from your agent.'],
 }
 
-export function StatusBar({ project, connection, saveState, findings, waiting, onFindings, onMessages, onPalette }) {
+export function StatusBar({ project, connection, saveState, findings, waiting, onFindings, onMessages, onPalette, chat, sideHidden, onToggleSide }) {
   const [label, desc] = CONN[connection]
+  const link = useLink()
   return (
     <footer className={`statusbar conn-${connection}`}>
+      <button className={`sb-item sb-btn sb-layout ${sideHidden ? '' : 'on'}`} onClick={onToggleSide} aria-pressed={!sideHidden} aria-label={sideHidden ? 'Show side bar' : 'Hide side bar'} {...tip(sideHidden ? 'Show side bar' : 'Hide side bar', { keys: '⌘B', side: 'top' })}>
+        <Icon name="panel-left" size={15} />
+      </button>
       <span className="sb-item" {...tip(label, { desc, side: 'top' })}>
         <span className="sb-dot" />
         {label}
       </span>
       <span className="sb-item mono" {...tip(project?.name || 'Project', { desc: project?.root, side: 'top' })}>{project?.name || '…'}</span>
+      {project?.auto && (
+        <span className="sb-item sb-auto" {...tip('Auto mode is on', { desc: 'Claude approves its own flows and implements without waiting for your review. Turn it off in Settings.', side: 'top' })}>
+          AUTO
+        </span>
+      )}
       <span className="sb-spacer" />
       <button className="sb-item sb-btn" onClick={onPalette} {...tip('Go to anything', { keys: '⌘K', desc: 'Folders, flows, classes, tasks, views and actions', side: 'top' })}>
         ⌘K
@@ -229,10 +272,11 @@ export function StatusBar({ project, connection, saveState, findings, waiting, o
         </button>
       )}
       {waiting > 0 && (
-        <button className="sb-item sb-btn" onClick={onMessages} {...tip('Messages waiting', { desc: 'Tell Claude to "check the canvas" to answer them', side: 'top' })}>
-          {waiting} waiting for Claude
+        <button className="sb-item sb-btn" onClick={onMessages} {...tip('Messages waiting', { desc: link.linked ? `${AgentName(link)} reads them when its current turn ends, or say "check the canvas"` : `Tell ${agentName(link)} "check the canvas" to answer them`, side: 'top' })}>
+          {waiting} waiting for {agentName(link)}
         </button>
       )}
+      {chat}
       <span className={`sb-item save-${saveState}`} {...tip(SAVE_LABEL[saveState], { desc: 'Plan files in <repo>/.codeflow', side: 'top' })}>
         {SAVE_LABEL[saveState]}
       </span>

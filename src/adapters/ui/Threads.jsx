@@ -1,14 +1,17 @@
 import { useContext, useState } from 'react'
 import { ThreadsContext } from './links.js'
 import { describeRef } from '../../domain/plan/model.js'
+import { AgentName, agentName, deliveryHint, useLink, who } from './agent.js'
 
-// Message threads between you and Claude, attached to a node (folder + ref) or general.
-// Claude has no push channel, so it reads them when asked to "check the canvas".
+// Message threads between you and the agent (Claude, Codex, Cursor…), attached to a node
+// (folder + ref) or general. Where the agent can be woken (Claude Code's plugin hook) a new
+// message reaches it right away or when its turn ends; elsewhere it reads them when asked to
+// "check the canvas". The wording follows the agent (agent.js).
 
 export const threadState = (t) =>
   t.status === 'resolved' ? 'resolved' : t.messages.at(-1)?.author === 'claude' ? 'replied' : 'waiting'
 
-const STATE_LABEL = { replied: 'Claude replied', waiting: 'Waiting for Claude', resolved: 'Resolved' }
+const stateLabel = (state, link) => ({ replied: `${AgentName(link)} replied`, waiting: `Waiting for ${agentName(link)}`, resolved: 'Resolved' })[state]
 const RANK = { replied: 3, waiting: 2, resolved: 1 }
 
 // Threads without a view belong to the flows canvas (older plans).
@@ -51,7 +54,8 @@ function ago(iso) {
   return new Date(iso).toLocaleDateString()
 }
 
-function Composer({ id, placeholder, onSend }) {
+// enterSends: Enter sends and Shift+Enter breaks the line (chat); otherwise ⌘↵ sends.
+export function Composer({ id, placeholder, onSend, enterSends = false, rows = 3, autoFocus = false }) {
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
@@ -73,19 +77,20 @@ function Composer({ id, placeholder, onSend }) {
       <textarea
         id={id}
         className="ins-input"
-        rows={3}
+        rows={rows}
+        autoFocus={autoFocus}
         placeholder={placeholder}
         value={text}
         onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => {
-          if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+          if (e.key === 'Enter' && (e.metaKey || e.ctrlKey || (enterSends && !e.shiftKey))) {
             e.preventDefault()
             send()
           }
         }}
       />
       <div className="composer-row">
-        <span className="composer-hint">⌘↵ to send</span>
+        <span className="composer-hint">{enterSends ? '↵ to send · ⇧↵ new line' : '⌘↵ to send'}</span>
         <button className="ins-btn tone-primary" disabled={!text.trim() || busy} onClick={send}>
           {busy ? 'Sending…' : 'Send'}
         </button>
@@ -96,20 +101,21 @@ function Composer({ id, placeholder, onSend }) {
 }
 
 function Thread({ t, onStatus }) {
+  const link = useLink()
   const state = threadState(t)
   return (
     <div className={`thread th-${state}`}>
       {t.messages.map((m) => (
         <div key={m.id} className={`msg from-${m.author}`}>
           <div className="msg-meta">
-            <span className="msg-who">{m.author === 'claude' ? 'Claude' : 'You'}</span>
+            <span className="msg-who">{who(m.author, link)}</span>
             <span className="msg-at">{ago(m.at)}</span>
           </div>
           <div className="msg-text">{m.text}</div>
         </div>
       ))}
       <div className="thread-foot">
-        <span className={`tstate ts-${state}`}>{STATE_LABEL[state]}</span>
+        <span className={`tstate ts-${state}`}>{stateLabel(state, link)}</span>
         <button className="link-btn" onClick={() => onStatus(t.id, state === 'resolved' ? 'open' : 'resolved')}>
           {state === 'resolved' ? 'Reopen' : 'Resolve'}
         </button>
@@ -122,25 +128,28 @@ function Thread({ t, onStatus }) {
 export function Discussion({ folder, refId, view = 'flows', threads, onSend, onStatus }) {
   const mine = threads.filter((t) => viewOf(t) === view && t.folder === folder && t.ref === refId)
   const open = [...mine].reverse().find((t) => t.status === 'open')
+  const link = useLink()
   return (
     <div className="disc">
-      <div className="ins-label">Discussion with Claude</div>
+      <div className="ins-label">Discussion with {link.agent || 'the agent'}</div>
       {mine.map((t) => (
         <Thread key={t.id} t={t} onStatus={onStatus} />
       ))}
       <Composer
         id={`composer-${refId}`}
-        placeholder={open ? 'Reply…' : 'Tell Claude what to change here…'}
+        placeholder={open ? 'Reply…' : `Tell ${agentName(link)} what to change here…`}
         onSend={(text) => onSend({ threadId: open?.id, folder, ref: refId, text, ...(view !== 'flows' && { view }) })}
       />
-      <p className="disc-hint">Claude reads these when you ask it to check the canvas.</p>
+      <p className="disc-hint">{deliveryHint(link)}</p>
     </div>
   )
 }
 
 // What a thread is about, across views.
 export function aboutThread(t, tabs) {
+  if (viewOf(t) === 'chat') return 'Canvas chat'
   if (!t.ref) return 'General'
+  if (viewOf(t) === 'brief') return `Discovery item ${t.ref}`
   if (viewOf(t) === 'classes') return `class ${t.ref.split('.').pop()}`
   if (viewOf(t) === 'execution') return `task ${t.ref}`
   return describeRef(tabs[t.folder], t.ref)
@@ -149,16 +158,17 @@ export function aboutThread(t, tabs) {
 // Every thread in the project, newest activity first. Shown as the Messages side bar.
 export function MessagesPanel({ threads, tabs, onOpen, onSend, onStatus }) {
   const [showResolved, setShowResolved] = useState(false)
+  const link = useLink()
   const sorted = [...threads].sort((a, b) => (b.messages.at(-1)?.at || '').localeCompare(a.messages.at(-1)?.at || ''))
   const groups = ['replied', 'waiting', 'resolved'].map((s) => [s, sorted.filter((t) => threadState(t) === s)])
   return (
     <div className="mpanel" aria-label="Messages">
       <div className="mp-body">
-        {threads.length === 0 && <p className="mp-empty">No messages yet. Select any node and write to Claude in the inspector, or send a general message below.</p>}
+        {threads.length === 0 && <p className="mp-empty">No messages yet. Select any node and write to {agentName(link)} in the inspector, or send a general message below.</p>}
         {groups.map(([state, list]) =>
           !list.length || (state === 'resolved' && !showResolved) ? null : (
             <div key={state} className="mp-group">
-              <div className="side-label">{STATE_LABEL[state]} · {list.length}</div>
+              <div className="side-label">{stateLabel(state, link)} · {list.length}</div>
               {list.map((t) => {
                 const last = t.messages.at(-1)
                 return (
@@ -167,7 +177,7 @@ export function MessagesPanel({ threads, tabs, onOpen, onSend, onStatus }) {
                       <span className="mp-about">{aboutThread(t, tabs)}</span>
                       {t.folder && <span className="mp-folder">{t.folder}</span>}
                       <span className="mp-last">
-                        <b>{last.author === 'claude' ? 'Claude' : 'You'}:</b> {last.text}
+                        <b>{who(last.author, link)}:</b> {last.text}
                       </span>
                     </button>
                     {state !== 'resolved' && (
@@ -188,7 +198,7 @@ export function MessagesPanel({ threads, tabs, onOpen, onSend, onStatus }) {
           <div className="ins-label">General message</div>
           <Composer id="composer-general" placeholder="Anything not tied to one node…" onSend={(text) => onSend({ text })} />
         </div>
-        <p className="disc-hint">Claude can't see new messages on its own. Tell it to check the canvas.</p>
+        <p className="disc-hint">{deliveryHint(link)}</p>
       </div>
     </div>
   )

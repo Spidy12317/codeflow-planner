@@ -26,8 +26,9 @@ export const SHORTCUTS = [
     group: 'General',
     items: [
       ['⌘K', 'Go to anything'],
-      ['⌘1 – ⌘4', 'Switch view'],
+      ['⌘0 – ⌘4', 'Switch view (⌘0 Discovery)'],
       ['⌘B', 'Show / hide the side bar'],
+      ['⌥⌘B', 'Show / hide the chat'],
       ['?', 'Show these shortcuts'],
       ['Esc', 'Leave a field, close a dialog, then deselect'],
     ],
@@ -48,6 +49,13 @@ export const SHORTCUTS = [
       ['[ ]', 'Previous / next editor tab'],
       ['⌫', 'Delete the selection'],
       ['⌘Z  ⇧⌘Z', 'Undo / redo'],
+    ],
+  },
+  {
+    group: 'Discovery',
+    items: [
+      ['Space', 'Play / pause the diagram you clicked'],
+      ['Esc', 'Stop playing'],
     ],
   },
   {
