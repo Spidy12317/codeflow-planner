@@ -27,7 +27,7 @@ export function usePersisted(key, initial) {
 
 // Drag handle on a panel edge. edge 'left': the panel is left of the handle (side bar);
 // 'right': the panel is right of it (inspector). Double-click resets.
-export function Resizer({ edge, width, setWidth, min, max, initial, offset = 0, label }) {
+export function Resizer({ edge, width, setWidth, min, max, initial, offset = 0, label, className = '' }) {
   const onPointerDown = (e) => {
     e.preventDefault()
     const move = (ev) => {
@@ -45,7 +45,7 @@ export function Resizer({ edge, width, setWidth, min, max, initial, offset = 0, 
   }
   return (
     <div
-      className={`resizer rz-${edge}`}
+      className={`resizer rz-${edge} ${className}`}
       style={edge === 'left' ? { left: width - 3 } : { right: width - 3 }}
       onPointerDown={onPointerDown}
       onDoubleClick={() => setWidth(initial)}

@@ -2,7 +2,8 @@
 
 The plan was created with Clean Architecture layer tabs (`app/domain/...`, `app/application/
 use_cases`, `app/application/ports`, `app/adapters/...`, `app/infrastructure`). Nothing exists
-on disk yet. Ask what the user wants to build, then draft it as flows with status `proposed`:
+on disk yet. Draft the flows from the approved brief (`codeflow_brief({ op: "read" })`), with
+status `proposed`, so every `must` requirement is covered:
 
 - A flow lives in the tab of its entry point (an HTTP endpoint → `adapters/api`).
 - The controller step calls a use case (`link` to the `application/use_cases` tab); the use case
@@ -13,4 +14,5 @@ on disk yet. Ask what the user wants to build, then draft it as flows with statu
 Design for SOLID: one reason to change per class, depend on ports not concrete adapters,
 small role-specific interfaces, subclasses honour their base contracts, extend by adding
 classes rather than editing `if type == ...` chains. Run `codeflow_project({ scaffold: true })` only after the user
-approves the plan; it creates the folders as Python packages.
+approves the plan, or right after your self-review in auto mode; it creates the folders as
+Python packages.

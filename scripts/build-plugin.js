@@ -2,6 +2,7 @@
 // Assembles the installable Claude Code plugin in plugin/ (after vite build + esbuild):
 //   plugin/.claude-plugin/plugin.json   manifest
 //   plugin/.mcp.json                    the codeflow MCP server (bundled, no node_modules needed)
+//   plugin/hooks/hooks.json             Stop hook: the canvas watcher that wakes Claude with canvas messages
 //   plugin/skills/codeflow/SKILL.md     the /codeflow command = the core protocol, instructions/codeflow.md
 //   plugin/instructions/codeflow.md     same text, returned by codeflow_open + the MCP prompt
 //   plugin/instructions/topics/*.md     the guides codeflow_guide serves on demand
@@ -30,6 +31,9 @@ write(
   ) + '\n',
 )
 write('.mcp.json', JSON.stringify({ mcpServers: { codeflow: { command: 'node', args: ['${CLAUDE_PLUGIN_ROOT}/build/mcp.js'] } } }, null, 2) + '\n')
+// After every turn, wait in the background for canvas messages; exit 2 wakes Claude with them.
+const watcher = { type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/build/canvas-watch.js"', asyncRewake: true, timeout: 86400 }
+write('hooks/hooks.json', JSON.stringify({ hooks: { Stop: [{ hooks: [watcher] }] } }, null, 2) + '\n')
 write('instructions/codeflow.md', instructions)
 for (const f of fs.readdirSync('instructions/topics')) write(`instructions/topics/${f}`, fs.readFileSync(path.join('instructions/topics', f), 'utf8'))
 write(

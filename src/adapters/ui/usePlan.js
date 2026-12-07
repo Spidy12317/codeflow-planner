@@ -139,6 +139,13 @@ export function usePlan() {
     [commit, persist],
   )
 
+  // Auto mode lives in project.json; the file watcher pushes the change back.
+  const setAuto = useCallback(async (auto) => {
+    setProject((p) => ({ ...p, auto }))
+    const res = await fetch('/api/project', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ auto }) })
+    if (!res.ok) setProject((p) => ({ ...p, auto: !auto }))
+  }, [])
+
   const undo = useCallback(() => step(undoStack, redoStack), [step])
   const redo = useCallback(() => step(redoStack, undoStack), [step])
 
@@ -156,5 +163,6 @@ export function usePlan() {
     threads,
     sendMessage,
     setThreadStatus,
+    setAuto,
   }
 }

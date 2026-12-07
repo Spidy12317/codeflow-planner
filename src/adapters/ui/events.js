@@ -1,6 +1,7 @@
 // One server-sent-events connection per page. The server pushes plan files changed outside
 // the canvas (Claude via MCP, hand edits): event name = kind (tab | threads | project |
-// classes | execution | diagram), data = the file's JSON. "bye" means the session ended.
+// classes | execution | diagram | brief), data = the file's JSON. "link" says which agent owns
+// the canvas and whether canvas messages can wake it. "bye" means the session ended.
 
 const target = new EventTarget()
 let source = null
@@ -12,12 +13,22 @@ function setStatus(s) {
   target.dispatchEvent(new CustomEvent('status', { detail: s }))
 }
 
-const KINDS = ['tab', 'threads', 'project', 'classes', 'execution', 'diagram']
+const KINDS = ['tab', 'threads', 'project', 'classes', 'execution', 'diagram', 'brief']
+// agent: display name or null; linked: messages can wake it; listening: it is waiting now.
+let link = { agent: null, linked: false, listening: false }
 
 function connect() {
   if (source) return
   source = new EventSource('/api/events')
-  source.addEventListener('hello', () => setStatus('live'))
+  source.addEventListener('hello', (e) => {
+    setStatus('live')
+    try {
+      setLink(JSON.parse(e.data))
+    } catch {
+      /* older server */
+    }
+  })
+  source.addEventListener('link', (e) => setLink(JSON.parse(e.data)))
   source.addEventListener('bye', () => {
     source.close()
     setStatus('ended')
@@ -29,6 +40,7 @@ function connect() {
     if (++failures >= 3 || source.readyState === EventSource.CLOSED) {
       source.close()
       setStatus('ended')
+      setLink({ ...link, listening: false })
     }
   }
   source.onopen = () => (failures = 0)
@@ -51,4 +63,12 @@ export function subscribe(kind, fn) {
   return () => target.removeEventListener(kind, h)
 }
 
+function setLink(d) {
+  const next = { agent: d.agent ?? link.agent ?? null, linked: !!(d.linked ?? d.listening), listening: !!d.listening }
+  if (next.agent === link.agent && next.linked === link.linked && next.listening === link.listening) return
+  link = next
+  target.dispatchEvent(new CustomEvent('link', { detail: next }))
+}
+
 export const connectionStatus = () => status
+export const linkStatus = () => link

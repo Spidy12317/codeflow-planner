@@ -1,22 +1,30 @@
 import { cleanArchProject, purposeOf } from '../../domain/project/cleanArchTemplate.js'
 import { LAYERS } from '../../domain/project/layers.js'
+import { emptyBrief, normalizeBrief } from '../../domain/brief/model.js'
 
 // Bind a repo's .codeflow plan. Creates it when missing:
 //   repo with Python code → one tab per source folder (layers left for the user to confirm)
-//   repo without code     → Clean Architecture plan, folders created on scaffold
+//   repo without code     → Clean Architecture plan, folders created on scaffold, and an
+//                           empty brief to brainstorm the project before any flow
 // Returns what the agent should do next.
 export function openProject({ repo, workspace }, { root, name }) {
   if (repo.exists()) {
     const project = repo.readProject()
+    const brief = normalizeBrief(repo.readDoc('brief', {}))
+    const briefOpen = brief.visible && brief.status !== 'approved'
     return {
       state: 'existing',
       project: project.name,
       folders: project.folders,
       layers: project.layers || null,
       scaffold: project.scaffold,
-      next: project.scaffold === 'pending'
-        ? 'New Clean Architecture plan awaiting approval. Draft flows, then codeflow_project({ scaffold: true }) once the user approves.'
-        : 'Run codeflow_sync to refresh flows from the code; fix what its check reports.',
+      auto: !!project.auto,
+      brief: brief.visible ? brief.status : null,
+      next: briefOpen
+        ? 'The brief is not approved yet. Read codeflow_guide("brief") and carry on with it (codeflow_brief op read); draft no flows until it is approved.'
+        : project.scaffold === 'pending'
+          ? 'New Clean Architecture plan awaiting approval. Draft flows from the approved brief, then codeflow_project({ scaffold: true }) once the user approves them (or right away in auto mode).'
+          : 'Run codeflow_sync to refresh flows from the code; fix what its check reports.',
     }
   }
   const folders = workspace.sourceFolders(root)
@@ -43,17 +51,21 @@ export function openProject({ repo, workspace }, { root, name }) {
   for (const folder of project.folders) {
     repo.writeTab({ folder, flows: [], purpose: purposeOf(folder) })
   }
+  repo.writeDoc('brief', emptyBrief(true))
   return {
     state: 'new',
     project: name,
     folders: project.folders,
     layers: project.layers,
-    next: 'New project: Clean Architecture plan created (nothing on disk yet). Read codeflow_guide("new-project"). Ask the user what to build, draft flows (status proposed) in the right layer tabs, and run codeflow_project({ scaffold: true }) only after they approve.',
+    auto: false,
+    next: 'New project: Clean Architecture plan created (nothing on disk yet). Read codeflow_guide("brief") and brainstorm the project with the user in the Discovery view first; draft flows only after the brief is approved, following codeflow_guide("new-project").',
   }
 }
 
-// Change name, folders or layer mapping. Layers must use the four Clean Architecture names.
-export function updateProject({ repo }, { name, folders, layers }) {
+// Change name, folders, layer mapping or auto mode. Layers must use the four Clean
+// Architecture names. auto: Claude approves its own flows and implements without waiting
+// for a review (off by default; the brief and sub-agent models still need the user).
+export function updateProject({ repo }, { name, folders, layers, auto }) {
   const project = repo.readProject()
   if (layers) {
     const bad = Object.keys(layers).filter((l) => !LAYERS.includes(l))
@@ -68,8 +80,8 @@ export function updateProject({ repo }, { name, folders, layers }) {
       }
     }
   }
-  const next = { ...project, ...(name && { name }), ...(folders && { folders }), ...(layers && { layers }) }
+  const next = { ...project, ...(name && { name }), ...(folders && { folders }), ...(layers && { layers }), ...(auto !== undefined && { auto: !!auto }) }
   repo.writeProject(next)
   const unmapped = next.layers ? next.folders.filter((f) => !Object.values(next.layers).flat().some((l) => f === l || f.startsWith(l + '/'))) : []
-  return { ok: true, folders: next.folders, layers: next.layers, unmapped }
+  return { ok: true, folders: next.folders, layers: next.layers, auto: !!next.auto, unmapped }
 }
