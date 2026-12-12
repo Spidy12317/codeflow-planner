@@ -35,6 +35,8 @@ write('.mcp.json', JSON.stringify({ mcpServers: { codeflow: { command: 'node', a
 const watcher = { type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/build/canvas-watch.js"', asyncRewake: true, timeout: 86400 }
 write('hooks/hooks.json', JSON.stringify({ hooks: { Stop: [{ hooks: [watcher] }] } }, null, 2) + '\n')
 write('instructions/codeflow.md', instructions)
+// Start the guides afresh so a renamed or removed one does not linger in the build.
+fs.rmSync(path.join(out, 'instructions/topics'), { recursive: true, force: true })
 for (const f of fs.readdirSync('instructions/topics')) write(`instructions/topics/${f}`, fs.readFileSync(path.join('instructions/topics', f), 'utf8'))
 write(
   'skills/codeflow/SKILL.md',
@@ -46,7 +48,9 @@ argument-hint: "[what you want to plan or do]"
 
 Use the codeflow MCP tools and follow this protocol. Start with step 1 now, using your current
 working directory as the repo root, and pass \`protocol: false\` to codeflow_open (you have it
-below). If the user passed a request with the command, carry it out after opening: $ARGUMENTS
+below). If the user passed a request with the command, carry it out after opening; if they
+passed none, do only step 1 and wait for them (on a new project, ask what they want to build in
+the canvas chat; never assume an idea or start drafting): $ARGUMENTS
 
 ${instructions}`,
 )

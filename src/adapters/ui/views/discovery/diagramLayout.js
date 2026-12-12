@@ -1,14 +1,34 @@
 import dagre from '@dagrejs/dagre'
 import { MarkerType } from '@xyflow/react'
 
-// Brief diagrams: plain boxes and labelled arrows laid out by dagre. Flows read top-down;
+// Discovery diagrams: plain boxes and labelled arrows laid out by dagre. Flows read top-down;
 // context, data flow and journeys read left to right. Arrows follow dagre's own routes
 // (points), which go around boxes and leave room for their labels, instead of being
 // redrawn between handles.
 
 export const NODE_W = 180
 const NODE_H = 58
-const RANKDIR = { overall: 'TB', context: 'LR', data: 'LR', journey: 'LR' }
+const RANKDIR = { overall: 'TB', architecture: 'LR', context: 'LR', data: 'LR', journey: 'LR' }
+
+// Architecture: the actors stand in the first column, so who uses what reads at a glance.
+// dagre puts an actor just before the part it uses; stretching each actor's arrow over the
+// ranks before that part (its rank among the parts, counted along their arrows) pulls every
+// actor back to the first column, and dagre still routes those arrows around the boxes.
+function partRanks(diagram, edges, actorIds) {
+  const into = new Map(diagram.nodes.map((n) => [n.id, []]))
+  for (const e of edges) if (!actorIds.has(e.from) && !actorIds.has(e.to)) into.get(e.to).push(e.from)
+  const rank = new Map()
+  const visit = (id, seen = new Set()) => {
+    if (rank.has(id)) return rank.get(id)
+    if (seen.has(id)) return 0 // a loop
+    seen.add(id)
+    const r = Math.max(-1, ...into.get(id).map((p) => visit(p, seen))) + 1
+    rank.set(id, r)
+    return r
+  }
+  for (const n of diagram.nodes) if (!actorIds.has(n.id)) visit(n.id)
+  return rank
+}
 
 export function layoutDiagram(diagram) {
   const g = new dagre.graphlib.Graph({ multigraph: true })
@@ -17,12 +37,17 @@ export function layoutDiagram(diagram) {
   const known = new Set(diagram.nodes.map((n) => n.id))
   for (const n of diagram.nodes) g.setNode(n.id, { width: NODE_W, height: NODE_H })
   const edges = diagram.edges.filter((e) => known.has(e.from) && known.has(e.to))
+  const actorIds = new Set(diagram.kind === 'architecture' ? diagram.nodes.filter((n) => n.type === 'actor').map((n) => n.id) : [])
+  const ranks = actorIds.size ? partRanks(diagram, edges, actorIds) : null
   // Labels take real space in the layout, so they don't land on boxes or each other.
-  edges.forEach((e, i) => g.setEdge(e.from, e.to, { width: e.label ? e.label.length * 6.6 + 14 : 0, height: e.label ? 20 : 0, labelpos: 'c' }, `e${i}`))
+  edges.forEach((e, i) =>
+    g.setEdge(e.from, e.to, { width: e.label ? e.label.length * 6.6 + 14 : 0, height: e.label ? 20 : 0, labelpos: 'c', ...(actorIds.has(e.from) && ranks.has(e.to) && { minlen: ranks.get(e.to) + 1 }) }, `e${i}`),
+  )
   dagre.layout(g)
+  const pos = Object.fromEntries(diagram.nodes.map((n) => [n.id, g.node(n.id)]))
   const dir = RANKDIR[diagram.kind] || 'LR'
   const boxes = diagram.nodes.map((n) => {
-    const p = g.node(n.id)
+    const p = pos[n.id]
     return { id: n.id, x1: p.x - NODE_W / 2, x2: p.x + NODE_W / 2, y1: p.y - NODE_H / 2, y2: p.y + NODE_H / 2 }
   })
   // each loop gets its own track past the far edge of the diagram, so loops never overlap
@@ -35,8 +60,8 @@ export function layoutDiagram(diagram) {
   }
   return {
     nodes: diagram.nodes.map((n) => {
-      const p = g.node(n.id)
-      return { id: n.id, type: 'brief', position: { x: p.x - NODE_W / 2, y: p.y - NODE_H / 2 }, data: { node: n, dir: RANKDIR[diagram.kind] || 'LR' }, draggable: false }
+      const p = pos[n.id]
+      return { id: n.id, type: 'discovery', position: { x: p.x - NODE_W / 2, y: p.y - NODE_H / 2 }, data: { node: n, dir: RANKDIR[diagram.kind] || 'LR' }, draggable: false }
     }),
     edges: edges.map((e, i) => {
       const r = g.edge({ v: e.from, w: e.to, name: `e${i}` })
@@ -190,4 +215,44 @@ export function playWaves(diagram) {
   const rest = edges.filter((e) => !played.has(e))
   if (rest.length) waves.push(rest.map(id))
   return waves
+}
+
+// Data model: an entity-relationship diagram. Entity boxes (name, then a row per field) laid out
+// left to right by dagre; relations are arrows labelled with their kind (1-n…).
+// → { items, edges, width, height } relative to the diagram's top-left, like a flow diagram.
+export const ENTITY_W = 250
+const ENTITY_HEAD = 42
+const FIELD_ROW = 21
+export const entityHeight = (e) => ENTITY_HEAD + Math.max(1, e.fields.length) * FIELD_ROW + 10
+
+export function layoutEntities(entities, relations) {
+  const g = new dagre.graphlib.Graph({ multigraph: true })
+  g.setGraph({ rankdir: 'LR', nodesep: 40, ranksep: 120, edgesep: 24, marginx: 0, marginy: 0 })
+  g.setDefaultEdgeLabel(() => ({}))
+  const known = new Set(entities.map((e) => e.id))
+  for (const e of entities) g.setNode(e.id, { width: ENTITY_W, height: entityHeight(e) })
+  const rels = relations.filter((r) => known.has(r.from) && known.has(r.to))
+  const label = (r) => (r.label ? `${r.kind} · ${r.label}` : r.kind)
+  rels.forEach((r, i) => g.setEdge(r.from, r.to, { width: label(r).length * 6.6 + 14, height: 20, labelpos: 'c' }, `e${i}`))
+  dagre.layout(g)
+  const routes = rels.map((r, i) => g.edge({ v: r.from, w: r.to, name: `e${i}` }))
+  const pts = [
+    ...entities.flatMap((e) => {
+      const p = g.node(e.id)
+      return [{ x: p.x - ENTITY_W / 2, y: p.y - p.height / 2 }, { x: p.x + ENTITY_W / 2, y: p.y + p.height / 2 }]
+    }),
+    ...routes.flatMap((r) => r.points),
+  ]
+  const minX = Math.min(0, ...pts.map((p) => p.x))
+  const minY = Math.min(0, ...pts.map((p) => p.y))
+  const at = (p) => ({ x: p.x - minX, y: p.y - minY })
+  return {
+    items: entities.map((e) => {
+      const p = g.node(e.id)
+      return { id: e.id, type: 'entity', width: ENTITY_W, height: entityHeight(e), pos: at({ x: p.x - ENTITY_W / 2, y: p.y - p.height / 2 }), data: { entity: e } }
+    }),
+    edges: rels.map((r, i) => ({ ...edgeOf({ from: r.from, to: r.to, label: label(r) }, i), type: 'routed', data: { points: routes[i].points.map(at), labelAt: at({ x: routes[i].x, y: routes[i].y }) } })),
+    width: pts.length ? Math.max(...pts.map((p) => p.x)) - minX : 200,
+    height: pts.length ? Math.max(...pts.map((p) => p.y)) - minY : 60,
+  }
 }
