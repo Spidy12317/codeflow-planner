@@ -18,7 +18,7 @@ import { createInbox } from './inbox.js'
 //   POST /api/generate                body: { folder, entries: [qualname] } → { flows, warnings }
 //   POST /api/classes/refresh         re-extract the class model → classes doc
 //   POST /api/project                 body: { auto }   the auto mode switch
-//   GET  /api/doc/<name>              another plan document (classes, execution, diagram, brief)
+//   GET  /api/doc/<name>              another plan document (classes, execution, diagram, discovery)
 //   PUT  /api/doc/<name>              body: document
 //   GET  /api/inbox/wait?w=ID         the session's watcher long-polls for canvas messages (inbox.js)
 //   GET  /api/events                  SSE: event <kind> (tab | threads | project | <doc> | link), data = file JSON
@@ -46,7 +46,7 @@ function send(res, status, body) {
   res.end(JSON.stringify(body))
 }
 
-const DOCS = new Set(['classes', 'execution', 'diagram', 'brief'])
+const DOCS = new Set(['classes', 'execution', 'diagram', 'discovery'])
 
 // Only the canvas itself may call the API. Any web page can send requests to localhost, so
 // reject a foreign Host (DNS rebinding) and a cross-site Origin (forged POSTs). Browsers
@@ -118,7 +118,7 @@ export function createApi(ctx, { extra = {} } = {}) {
       if (route === 'POST /messages') {
         const { thread, write } = postMessage(ctx, { ...(await readBody(req)), author: 'user', resolve: false })
         remember(write)
-        inbox.push({ threadId: thread.id, view: thread.view || 'flows', folder: thread.folder, ref: thread.ref, text: thread.messages.at(-1).text })
+        inbox.push({ threadId: thread.id, view: thread.view || 'flows', folder: thread.folder, ref: thread.ref, text: thread.messages.at(-1).text, first: thread.messages.length === 1 })
         return send(res, 200, thread)
       }
       if (route === 'POST /threads/status') {

@@ -71,7 +71,7 @@ function poll(url) {
   })
 }
 
-const where = (m) => (m.view === 'chat' ? 'the canvas chat' : m.view === 'brief' ? `a follow-up on Discovery question ${m.ref} (the brief)` : m.folder ? `a comment on ${m.folder}${m.ref ? ` / ${m.ref}` : ''}` : `the ${m.view} view${m.ref ? ` (${m.ref})` : ''}`)
+const where = (m) => (m.view === 'chat' ? (m.first ? 'a new canvas chat (a new conversation)' : 'the canvas chat') : m.view === 'discovery' ? `a message on Discovery item ${m.ref} (a question follow-up, or a correction to an assumption or security line)` : m.folder ? `a comment on ${m.folder}${m.ref ? ` / ${m.ref}` : ''}` : `the ${m.view} view${m.ref ? ` (${m.ref})` : ''}`)
 
 function format(messages) {
   const lines = messages.map((m) => `[threadId ${m.threadId} · ${where(m)}]\n${m.text}`)

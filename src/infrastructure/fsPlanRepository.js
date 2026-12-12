@@ -25,11 +25,27 @@ function writeJson(file, value) {
   return { file, text }
 }
 
+// Plans written before Discovery had that name kept it in brief.json, and its threads on the
+// 'brief' view. Both move over the first time the plan is opened. The MCP server and the canvas
+// may both get here at once; whichever renames first wins.
+function migrateLegacy(planDir, threadsFile) {
+  const legacy = path.join(planDir, 'brief.json')
+  const current = path.join(planDir, 'discovery.json')
+  try {
+    if (fs.existsSync(legacy) && !fs.existsSync(current)) fs.renameSync(legacy, current)
+  } catch {
+    // renamed by the other process
+  }
+  const threads = readJson(threadsFile, [])
+  if (threads.some((t) => t.view === 'brief')) writeJson(threadsFile, threads.map((t) => (t.view === 'brief' ? { ...t, view: 'discovery' } : t)))
+}
+
 export function createFsPlanRepository(planDir) {
   const tabsDir = path.join(planDir, 'tabs')
   const projectFile = path.join(planDir, 'project.json')
   const threadsFile = path.join(planDir, 'threads.json')
   const docFile = (name) => path.join(planDir, `${name}.json`)
+  migrateLegacy(planDir, threadsFile)
 
   const repo = {
     planDir,

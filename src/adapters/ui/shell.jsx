@@ -7,7 +7,7 @@ import { AgentName, agentName, useLink } from './agent.js'
 // VS Code-style workbench pieces: activity bar, side bar tree rows, status bar, settings menu.
 
 const ICONS = {
-  brief: (
+  discovery: (
     <>
       <path d="M9 17.5h6M10 20.5h4" />
       <path d="M12 3a6 6 0 0 0-3.6 10.8c.6.5 1 1.2 1 2V16h5.2v-.2c0-.8.4-1.5 1-2A6 6 0 0 0 12 3z" />
@@ -46,6 +46,12 @@ const ICONS = {
       <path d="M14.5 4.5v15" />
     </>
   ),
+  'new-chat': (
+    <>
+      <path d="M20 11.5V18a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h6.5" />
+      <path d="M18 2.5v6M15 5.5h6" />
+    </>
+  ),
   settings: (
     <>
       <circle cx="12" cy="12" r="3" />
@@ -63,7 +69,7 @@ export function Icon({ name, size = 22 }) {
 }
 
 export const VIEW_INFO = {
-  brief: { label: 'Discovery', keys: '⌘0', desc: 'Work out what to build: goal, questions, assumptions, requirements and overview diagrams' },
+  discovery: { label: 'Discovery', keys: '⌘0', desc: 'Work out what to build: goal, questions, assumptions, requirements and overview diagrams' },
   flows: { label: 'Flows', keys: '⌘1', desc: 'Code flow per folder: steps, panels, status' },
   classes: { label: 'Classes (UML)', keys: '⌘2', desc: 'Class diagram with dependency-rule and SOLID checks' },
   messages: { label: 'Messages', keys: '⌘3', desc: 'Threads between you and Claude' },

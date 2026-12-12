@@ -9,6 +9,8 @@ import { AgentName, agentName, linkLabel, useLink, who } from './agent.js'
 // right, next to every view. Messages are canvas threads (view "chat"). Where the agent can be
 // woken (Claude Code's plugin hook) each one reaches it like a message typed in its terminal;
 // elsewhere the panel says to tell the agent to "check the canvas". The agent answers here.
+// Each conversation is one thread: New chat starts another, and earlier ones can be reopened
+// from the menu in the header (a message there carries on that conversation).
 
 const chatMessages = (threads) =>
   threads
@@ -55,11 +57,34 @@ function time(iso) {
   return new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
 }
 
+// A conversation's name in the menu: its first message, and when it started.
+function chatTitle(t) {
+  const first = t.messages[0]
+  const text = first?.text.replace(/\s+/g, ' ').trim() || 'Chat'
+  return `${text.length > 42 ? `${text.slice(0, 41)}…` : text} · ${first ? new Date(first.at).toLocaleDateString([], { month: 'short', day: 'numeric' }) : ''}`
+}
+
 export function ChatPanel({ threads, onSend, connection, onClose }) {
   const link = useLink()
   const end = useRef(null)
-  const messages = chatMessages(threads)
-  const latest = threads.filter((t) => t.view === 'chat').at(-1)
+  const chats = threads.filter((t) => t.view === 'chat')
+  const [picked, setPicked] = useState(null) // the conversation shown; null = the latest
+  // New chat: the panel stays empty until the first message has made its thread (startedAt is
+  // how many conversations there were when it was pressed).
+  const [startedAt, setStartedAt] = useState(null)
+  const fresh = startedAt !== null && chats.length <= startedAt
+  useEffect(() => {
+    if (startedAt !== null && chats.length > startedAt) {
+      setStartedAt(null)
+      setPicked(null)
+    }
+  }, [chats.length, startedAt])
+  const current = fresh ? null : chats.find((t) => t.id === picked) || chats.at(-1)
+  const messages = current?.messages || []
+  const newChat = () => {
+    setStartedAt(chats.length)
+    setPicked(null)
+  }
   const [tone, label, desc] = linkLabel(connection, link)
   const name = link.agent || 'your agent'
   // your last message, while the agent hasn't answered it
@@ -79,14 +104,38 @@ export function ChatPanel({ threads, onSend, connection, onClose }) {
             {label}
           </span>
         </div>
-        <button className="ins-close chat-collapse" onClick={onClose} aria-label="Hide chat" {...tip('Hide chat', { keys: '⌥⌘B', side: 'bottom' })}>
-          <Icon name="panel-right" size={17} />
-        </button>
+        <div className="chat-actions">
+          <button className="ins-close" onClick={newChat} disabled={fresh || !chats.length} aria-label="New chat" {...tip('New chat', { desc: `Start a new conversation with ${agentName(link)}. Earlier chats stay in the menu next to it.`, side: 'bottom' })}>
+            <Icon name="new-chat" size={17} />
+          </button>
+          <button className="ins-close chat-collapse" onClick={onClose} aria-label="Hide chat" {...tip('Hide chat', { keys: '⌥⌘B', side: 'bottom' })}>
+            <Icon name="panel-right" size={17} />
+          </button>
+        </div>
       </header>
+      {(chats.length > 1 || (fresh && chats.length > 0)) && (
+        <div className="chat-pick">
+          <select
+            value={fresh ? '' : current?.id}
+            onChange={(e) => {
+              setStartedAt(null)
+              setPicked(e.target.value)
+            }}
+            aria-label="Conversation"
+          >
+            {fresh && <option value="">New chat</option>}
+            {[...chats].reverse().map((t) => (
+              <option key={t.id} value={t.id}>
+                {chatTitle(t)}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
       <div className="chat-body">
         {!messages.length && (
           <div className="chat-empty">
-            <div className="chat-empty-title">Talk to {name} here</div>
+            <div className="chat-empty-title">{fresh ? 'New chat' : `Talk to ${name} here`}</div>
             <p>Describe what you want to build or change. {AgentName(link)} works on it in this session and answers in this panel.</p>
             {!link.linked && <p>{AgentName(link)} can't see this chat by itself: after you send a message, tell it "check the canvas" where you talk to it.</p>}
           </div>
@@ -104,7 +153,7 @@ export function ChatPanel({ threads, onSend, connection, onClose }) {
         <div ref={end} />
       </div>
       <div className="chat-foot">
-        <Composer id="chat-composer" rows={3} enterSends autoFocus placeholder={`Message ${name}…`} onSend={(text) => onSend({ text, view: 'chat', ...(latest && { threadId: latest.id }) })} />
+        <Composer id="chat-composer" rows={3} enterSends autoFocus placeholder={`Message ${name}…`} onSend={(text) => onSend({ text, view: 'chat', ...(current && { threadId: current.id }) })} />
       </div>
     </aside>
   )

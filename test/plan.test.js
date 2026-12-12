@@ -221,3 +221,14 @@ test('execution: agents with open tasks and no model must be asked about', () =>
   assert.equal(plan.agents[1].model, 'haiku') // the user's earlier choice stays
   assert.deepEqual(agentsWithoutModel(plan), [])
 })
+
+test("chat: Claude's chat messages join the latest conversation; the user's New chat starts another", async () => {
+  const { postMessage } = await import('../src/application/usecases/threads.js')
+  let threads = []
+  const repo = { readThreads: () => structuredClone(threads), writeThreads: (t) => ((threads = t), {}) }
+  const first = postMessage({ repo }, { author: 'user', view: 'chat', text: 'Hi' }).thread
+  assert.equal(postMessage({ repo }, { author: 'claude', view: 'chat', text: 'What would you like to build?' }).thread.id, first.id)
+  const fresh = postMessage({ repo }, { author: 'user', view: 'chat', text: 'New topic' }).thread
+  assert.notEqual(fresh.id, first.id)
+  assert.equal(postMessage({ repo }, { author: 'claude', view: 'chat', text: 'Sure' }).thread.id, fresh.id)
+})

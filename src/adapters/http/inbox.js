@@ -42,7 +42,7 @@ export function createInbox({ onListening = () => {} } = {}) {
       return seen
     },
 
-    // A user message: { threadId, view, folder, ref, text }.
+    // A user message: { threadId, view, folder, ref, text, first } (first: it started its thread).
     push(message) {
       queue.push(message)
       if (waiter) release({ messages: queue.splice(0) })
