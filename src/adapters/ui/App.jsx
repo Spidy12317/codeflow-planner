@@ -11,15 +11,15 @@ import { threadState } from './Threads.jsx'
 import { FlowsView } from './views/flows/FlowsView.jsx'
 import { ClassesView } from './views/classes/ClassesView.jsx'
 import { ExecutionView } from './views/execution/ExecutionView.jsx'
-import { BriefView } from './views/brief/BriefView.jsx'
+import { DiscoveryView } from './views/discovery/DiscoveryView.jsx'
 import { ChatPanel, ChatToggle } from './Chat.jsx'
 
 // Workbench shell, laid out like VS Code: activity bar | side bar | editor | inspector,
 // status bar below. The Execution view stays hidden until it is asked for (settings menu,
-// ?view=execution, or Claude revealing it). The Brief is always there; a new project opens on it.
+// ?view=execution, or Claude revealing it). Discovery is always there; a new project opens on it.
 
-const VIEWS = ['brief', 'flows', 'classes', 'messages', 'execution']
-const KEY_VIEW = { 0: 'brief', 1: 'flows', 2: 'classes', 3: 'messages', 4: 'execution' }
+const VIEWS = ['discovery', 'flows', 'classes', 'messages', 'execution']
+const KEY_VIEW = { 0: 'discovery', 1: 'flows', 2: 'classes', 3: 'messages', 4: 'execution' }
 const SIDE = { min: 180, max: 560, initial: 280 }
 const INSPECTOR = { min: 280, max: 640, initial: 340 }
 const CHAT = { min: 300, max: 720, initial: 380 }
@@ -46,7 +46,7 @@ export default function App() {
   const [fontsReady, setFontsReady] = useState(false)
   const classes = useDoc('classes')
   const execution = useDoc('execution')
-  const brief = useDoc('brief')
+  const discovery = useDoc('discovery')
   const [requests, setRequests] = useState({})
   const initialView = useMemo(() => new URLSearchParams(location.search).get('view'), [])
   const asked = initialView === 'execution'
@@ -76,15 +76,15 @@ export default function App() {
     wasVisible.current = !!v
   }, [execution.doc, setView])
 
-  // Open on a brief that still needs work (unless the URL asked for a view), and jump to it
+  // Open on a discovery that still needs work (unless the URL asked for a view), and jump to it
   // when Claude reveals it (visible = Claude has put it in front of the user).
-  const briefSeen = useRef(null)
+  const discoverySeen = useRef(null)
   useEffect(() => {
-    if (brief.doc === undefined) return
-    const v = !!brief.doc?.visible
-    if (briefSeen.current === null ? v && brief.doc.status !== 'approved' && !initialView : briefSeen.current === false && v) setView('brief')
-    briefSeen.current = v
-  }, [brief.doc, initialView, setView])
+    if (discovery.doc === undefined) return
+    const v = !!discovery.doc?.visible
+    if (discoverySeen.current === null ? v && discovery.doc.status !== 'approved' && !initialView : discoverySeen.current === false && v) setView('discovery')
+    discoverySeen.current = v
+  }, [discovery.doc, initialView, setView])
 
   // Cross-view navigation: { view, folder?, ref?, flow? }
   const navigate = useCallback(
@@ -189,9 +189,9 @@ export default function App() {
     return out
   }, [palette, chatOpen, setChatOpen, execVisible, plan.setAuto, sideHidden, mode, plan.project, plan.tabs, classes.doc, execDoc, onView, setSideHidden, setMode, setView, refreshClasses, toggleExecution, navigate, setSideW, setInspW, setChatW])
 
-  const openQuestions = (brief.doc?.questions || []).filter((q) => !q.answer?.trim()).length
+  const openQuestions = (discovery.doc?.questions || []).filter((q) => !q.answer?.trim()).length
   const items = [
-    { view: 'brief', badge: openQuestions && brief.doc?.status !== 'approved' ? { n: openQuestions, tone: 'waiting', desc: `${openQuestions} question${openQuestions > 1 ? 's' : ''} for you` } : null },
+    { view: 'discovery', badge: openQuestions && discovery.doc?.status !== 'approved' ? { n: openQuestions, tone: 'waiting', desc: `${openQuestions} question${openQuestions > 1 ? 's' : ''} for you` } : null },
     { view: 'flows' },
     { view: 'classes', badge: findings?.errors ? { n: findings.errors, tone: 'error', desc: `${findings.errors} dependency-rule errors` } : null },
     {
@@ -237,8 +237,8 @@ export default function App() {
       <div className={`wb-main view-${view} ${sideHidden ? 'side-hidden' : ''}`} style={{ '--side-w': `${sideW}px`, '--insp-w': `${inspW}px` }}>
         {!sideHidden && <Resizer edge="left" width={sideW} setWidth={setSideW} {...SIDE} offset={ACTIVITY_W} label="Side bar" />}
         <Resizer edge="right" width={inspW} setWidth={setInspW} {...INSPECTOR} label="Inspector" />
-        {!fontsReady || !plan.project ? null : view === 'brief' ? (
-          <BriefView doc={brief.doc} save={brief.save} project={plan.project} setAuto={plan.setAuto} theme={resolved} chatOpen={chatOpen} onOpenChat={() => setChatOpen(true)} threads={plan.threads} onSend={plan.sendMessage} onThreadStatus={plan.setThreadStatus} />
+        {!fontsReady || !plan.project ? null : view === 'discovery' ? (
+          <DiscoveryView doc={discovery.doc} save={discovery.save} project={plan.project} setAuto={plan.setAuto} theme={resolved} chatOpen={chatOpen} onOpenChat={() => setChatOpen(true)} threads={plan.threads} onSend={plan.sendMessage} onThreadStatus={plan.setThreadStatus} />
         ) : view === 'flows' || view === 'messages' ? (
           <FlowsView plan={plan} theme={resolved} side={view === 'messages' ? 'messages' : 'explorer'} request={requests.flows} findings={findings} onNavigate={navigate} onView={setView} />
         ) : view === 'classes' ? (

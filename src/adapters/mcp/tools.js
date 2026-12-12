@@ -14,11 +14,15 @@ import { classReport } from '../../application/usecases/classModel.js'
 import { checkPlan } from '../../application/usecases/checkPlan.js'
 import { planValidation } from '../../application/usecases/validatePlan.js'
 import { readExecution, revealExecution, setExecutionModel, setExecutionStatus, writeExecution } from '../../application/usecases/execution.js'
-import { answerBrief, approveBrief, decideBriefAssumption, readBrief, revealBrief, writeBrief } from '../../application/usecases/brief.js'
+import { answerDiscovery, answerDiscoveryNfr, approveDiscovery, decideDiscoveryAssumption, readDiscovery, reopenDiscovery, revealDiscovery, startScreens, writeDiscovery } from '../../application/usecases/discovery.js'
+import { ACTOR_KINDS, ASSUMPTION_STATUS, DIAGRAM_KINDS, DIAGRAM_STYLES, HTTP_METHODS, IMPACTS, NODE_TYPES, PRIORITIES, RELATION_KINDS, REQ_KINDS } from '../../domain/discovery/model.js'
+import { AVAILABILITY, FILES, NFR_KEYS, READ_WRITE, RETENTION_MONTHS } from '../../domain/discovery/nfr.js'
+import { SCREEN_DRAFTERS, SCREEN_ORDERS, STAGES } from '../../domain/discovery/stages.js'
+import { planScreenAgents, writeScreen } from '../../application/usecases/screenAgents.js'
 
 const CHECK = 'Returns check (plan completeness: unwired new flows, unlinked calls, broken links, wrong change types); fix what it reports before presenting the plan.'
 
-const TOPICS = ['brief', 'planning', 'format', 'layers', 'new-project', 'execution', 'validation']
+const TOPICS = ['discovery', 'planning', 'format', 'layers', 'new-project', 'execution', 'validation']
 
 const json = (v) => ({ content: [{ type: 'text', text: typeof v === 'string' ? v : JSON.stringify(v) }] })
 const fail = (msg) => ({ content: [{ type: 'text', text: msg }], isError: true })
@@ -36,7 +40,7 @@ const run = (fn) => async (args) => {
 // however large the plan is.
 const CAP = 8
 const CHECK_LISTS = ['orphans', 'unlinked', 'broken', 'changeMismatches']
-function briefCheck(check) {
+function compactCheck(check) {
   if (check.ok) return { ok: true, summary: check.summary }
   const more = Object.fromEntries(CHECK_LISTS.filter((k) => check[k].length > CAP).map((k) => [k, check[k].length - CAP]))
   const lists = Object.fromEntries(CHECK_LISTS.filter((k) => check[k].length).map((k) => [k, check[k].slice(0, CAP)]))
@@ -44,8 +48,8 @@ function briefCheck(check) {
 }
 const ids = (list) => (list.length > CAP ? { count: list.length, first: list.slice(0, CAP) } : list)
 // Sync report: ids for what changed, counts for what did not.
-function briefSync({ folders, ...report }) {
-  const brief = Object.fromEntries(
+function compactSync({ folders, ...report }) {
+  const short = Object.fromEntries(
     Object.entries(folders).map(([folder, r]) => [
       folder,
       Object.fromEntries(
@@ -54,7 +58,7 @@ function briefSync({ folders, ...report }) {
     ]),
   )
   const cut = (list) => (list.length > CAP ? [...list.slice(0, CAP), `(+${list.length - CAP} more)`] : list)
-  return { summary: report.summary, folders: brief, warnings: cut(report.warnings), staleManual: cut(report.staleManual), changeMismatches: cut(report.changeMismatches) }
+  return { summary: report.summary, folders: short, warnings: cut(report.warnings), staleManual: cut(report.staleManual), changeMismatches: cut(report.changeMismatches) }
 }
 
 const Edit = z.object({
@@ -74,7 +78,7 @@ const Layers = z
 export function registerTools(server, session) {
   const ctx = () => session.ctx()
   // Every plan write returns the completeness check, so it can't be skipped.
-  const withCheck = (result) => ({ ...result, check: briefCheck(checkPlan(ctx())) })
+  const withCheck = (result) => ({ ...result, check: compactCheck(checkPlan(ctx())) })
 
   server.tool(
     'codeflow_open',
@@ -89,7 +93,7 @@ export function registerTools(server, session) {
 
   server.tool(
     'codeflow_guide',
-    'One part of the Codeflow protocol; read it once, right before that kind of work. brief: brainstorming a new project or feature before any flow. planning: drafting or changing flows (includes format). format: the plan\'s JSON shape. layers, new-project, execution, validation.',
+    'One part of the Codeflow protocol; read it once, right before that kind of work. discovery: brainstorming a new project or feature before any flow. planning: drafting or changing flows (includes format). format: the plan\'s JSON shape. layers, new-project, execution, validation.',
     { topic: z.enum(TOPICS) },
     run(({ topic }) => session.guide(topic)),
   )
@@ -132,7 +136,7 @@ export function registerTools(server, session) {
       replace: z.boolean().optional(),
     },
     run(async ({ folders, entries, replace }) => {
-      if (!entries && !replace) return withCheck(briefSync(await syncPlan(ctx(), { folders })))
+      if (!entries && !replace) return withCheck(compactSync(await syncPlan(ctx(), { folders })))
       if (folders?.length !== 1) throw new Error('entries / replace need exactly one folder in folders')
       return withCheck(await generateFlows(ctx(), { folder: folders[0], entries, replace }))
     }),
@@ -190,56 +194,109 @@ export function registerTools(server, session) {
     }),
   )
 
-  // Checked in the handler, not advertised in the tool schema (the shape is in the brief guide).
+  // Checked in the handler, not advertised in the tool schema (the shape is in the discovery guide).
   const Item = z.object({ id: z.string().optional(), text: z.string() })
-  const Brief = z.object({
+  const Decided = Item.extend({ status: z.enum(ASSUMPTION_STATUS).optional(), note: z.string().optional() })
+  const Discovery = z.object({
     title: z.string().optional(),
     goal: z.string().optional(),
-    actors: z.array(z.object({ id: z.string().optional(), name: z.string(), desc: z.string().optional() })).optional(),
-    requirements: z.array(Item.extend({ kind: z.enum(['functional', 'non-functional']).optional(), priority: z.enum(['must', 'should', 'could']).optional() })).optional(),
-    assumptions: z.array(Item.extend({ status: z.enum(['open', 'confirmed', 'rejected']).optional(), note: z.string().optional() })).optional(),
+    actors: z.array(z.object({ id: z.string().optional(), name: z.string(), desc: z.string().optional(), kind: z.enum(ACTOR_KINDS).optional() })).optional(),
+    requirements: z.array(Item.extend({ kind: z.enum(REQ_KINDS).optional(), priority: z.enum(PRIORITIES).optional(), latencyMs: z.number().optional() })).optional(),
+    nfr: z
+      .object({
+        scale: z.object({ users: z.number().optional(), activeShare: z.number().optional(), requestsPerUser: z.number().optional(), peakFactor: z.number().optional() }).optional(),
+        readWrite: z.enum(READ_WRITE).optional(),
+        durability: z.object({ critical: z.array(z.string()).optional(), lossy: z.array(z.string()).optional() }).optional(),
+        availability: z.enum(Object.keys(AVAILABILITY)).optional(),
+        cost: z.string().optional(),
+        storage: z.object({ retention: z.enum(Object.keys(RETENTION_MONTHS)).optional(), recordsPerUser: z.number().optional(), files: z.enum(Object.keys(FILES)).optional(), fileMBPerUser: z.number().optional() }).optional(),
+        security: z.array(Decided).optional(),
+      })
+      .optional(),
+    assumptions: z.array(Decided).optional(),
     constraints: z.array(Item).optional(),
     outOfScope: z.array(Item).optional(),
-    questions: z.array(Item.extend({ why: z.string().optional(), options: z.array(z.string()).optional(), answer: z.string().optional() })).optional(),
+    questions: z.array(Item.extend({ why: z.string().optional(), options: z.array(z.string()).optional(), answer: z.string().optional(), stage: z.enum(STAGES).optional() })).optional(),
+    apis: z.array(z.object({ id: z.string().optional(), method: z.enum(HTTP_METHODS), path: z.string(), summary: z.string(), serves: z.array(z.string()), auth: z.boolean().optional(), request: z.string().optional(), response: z.string().optional() })).optional(),
+    entities: z
+      .array(
+        z.object({
+          id: z.string().optional(),
+          name: z.string(),
+          desc: z.string().optional(),
+          store: z.string().optional(),
+          durability: z.enum(['critical', 'lossy']).optional(),
+          fields: z.array(z.object({ name: z.string(), type: z.string(), key: z.enum(['pk', 'fk']).optional(), ref: z.string().optional() })),
+        }),
+      )
+      .optional(),
+    relations: z.array(z.object({ from: z.string(), to: z.string(), kind: z.enum(RELATION_KINDS), label: z.string().optional() })).optional(),
     diagrams: z
       .array(
         z.object({
           id: z.string().optional(),
-          kind: z.enum(['overall', 'context', 'data', 'journey']),
-          style: z.enum(['flow', 'swimlane', 'sequence']).optional(),
+          kind: z.enum(DIAGRAM_KINDS),
+          style: z.enum(DIAGRAM_STYLES).optional(),
           title: z.string().optional(),
           lanes: z.array(z.string()).optional(),
-          nodes: z.array(z.object({ id: z.string(), label: z.string(), type: z.enum(['actor', 'system', 'process', 'store', 'external', 'decision', 'start', 'end']).optional(), desc: z.string().optional(), lane: z.string().optional() })),
+          nodes: z.array(z.object({ id: z.string(), label: z.string(), type: z.enum(NODE_TYPES).optional(), desc: z.string().optional(), lane: z.string().optional() })),
           edges: z.array(z.object({ from: z.string(), to: z.string(), label: z.string().optional(), reply: z.boolean().optional() })),
+          actor: z.string().optional(),
+          covers: z.array(z.string()).optional(),
         }),
       )
       .optional(),
+    decisions: z.array(z.object({ id: z.string().optional(), title: z.string(), choice: z.string(), options: z.array(z.string()).optional(), why: z.string(), drivenBy: z.array(z.string()).optional() })).optional(),
+    risks: z.array(z.object({ id: z.string().optional(), component: z.string(), failure: z.string(), mitigation: z.string(), impact: z.enum(IMPACTS).optional() })).optional(),
+    screens: z.array(z.object({ id: z.string().optional(), name: z.string(), purpose: z.string(), calls: z.array(z.string()), elements: z.array(z.string()).optional(), mockup: z.string().optional() })).optional(),
+    mockupCss: z.string().optional(),
   })
 
+  const Screen = z.object({ id: z.string(), name: z.string().optional(), purpose: z.string().optional(), calls: z.array(z.string()).optional(), elements: z.array(z.string()).optional(), mockup: z.string().optional() })
+
   server.tool(
-    'codeflow_brief',
-    'The brief (the Discovery view on the canvas): requirements, assumptions, open questions and overview diagrams, settled with the user before any flow. Read codeflow_guide("brief") first: it has the shape. op read: the brief and what it still needs. write: replace it (keeps the user\'s answers and decisions; needs a new approval). answer: record an answer the user gave in chat (questionId, answer). assume: record the user\'s decision on an assumption (assumptionId, status, note?). approve: only when the user approves in chat. reveal: bring the Discovery view to the front.',
+    'codeflow_discovery',
+    'The Discovery view: the system design settled with the user before any flow, in stages they approve one at a time (requirements → api → data → design; screens only when the user asks). Read codeflow_guide("discovery") first: it has the shape. op read: the discovery, each stage\'s state and what the current one still needs. write: draft or change stages (send only the parts you change; keeps the user\'s answers and decisions; a stage can\'t be changed before the one before it is approved). answer: record an answer the user gave in chat (questionId, answer). assume: record the user\'s decision on an assumption or security line (assumptionId, status, note?). nfr: record a non-functional answer the user gave in chat (key, value). approve: only when the user approves a stage in chat (stage; default the current one). reopen: when the user asks to rework an approved stage. screens: only when the user asks for screens, with order (ask them: backend first with the screens alongside, or the screens first) and drafters if they chose. screen_agents: one prompt per screen for sub-agents on the model tier the user chose (drafters: low = Haiku drafts, Sonnet reviews; medium = Sonnet drafts, Opus reviews; self), plus the reviewer\'s; without drafters it returns the question to ask. screen: save one screen ({ id, mockup… }) without touching the others. reveal: bring the Discovery view to the front.',
     {
-      op: z.enum(['read', 'write', 'answer', 'assume', 'approve', 'reveal']),
-      brief: z.record(z.any()).optional(),
+      op: z.enum(['read', 'write', 'answer', 'assume', 'nfr', 'approve', 'reopen', 'screens', 'screen_agents', 'screen', 'reveal']),
+      discovery: z.record(z.any()).optional(),
       questionId: z.string().optional(),
       answer: z.string().optional(),
       assumptionId: z.string().optional(),
-      status: z.enum(['open', 'confirmed', 'rejected']).optional(),
+      status: z.enum(ASSUMPTION_STATUS).optional(),
       note: z.string().optional(),
+      key: z.enum(NFR_KEYS).optional().describe('nfr: which answer'),
+      value: z.any().optional().describe('nfr: the answer, as in the guide'),
+      stage: z.enum(STAGES).optional().describe('approve / reopen'),
+      order: z.enum(SCREEN_ORDERS).optional().describe('screens: the order the user chose (backend-first or screens-first)'),
+      drafters: z.enum(Object.keys(SCREEN_DRAFTERS)).optional().describe("screens / screen_agents: who drafts the screens, the user's choice (low, medium, self)"),
+      screens: z.array(z.string()).optional().describe('screen_agents: screen ids to redraft'),
+      screen: z.record(z.any()).optional().describe('screen: one screen to save ({ id, mockup, … })'),
     },
-    run(({ op, brief, questionId, answer, assumptionId, status, note }) => {
-      if (op === 'read') return readBrief(ctx())
+    run(({ op, discovery, questionId, answer, assumptionId, status, note, key, value, stage, order, drafters, screens, screen }) => {
+      if (op === 'read') return readDiscovery(ctx())
       if (op === 'write') {
-        if (!brief) throw new Error('write needs brief')
-        const parsed = Brief.safeParse(brief)
-        if (!parsed.success) throw new Error(`Invalid brief: ${parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}`)
-        return writeBrief(ctx(), parsed.data)
+        if (!discovery) throw new Error('write needs discovery')
+        const parsed = Discovery.safeParse(discovery)
+        if (!parsed.success) throw new Error(`Invalid discovery: ${parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}`)
+        return writeDiscovery(ctx(), parsed.data)
       }
-      if (op === 'answer') return answerBrief(ctx(), { questionId, answer })
-      if (op === 'assume') return decideBriefAssumption(ctx(), { assumptionId, status, note })
-      if (op === 'approve') return approveBrief(ctx())
-      return revealBrief(ctx())
+      if (op === 'answer') return answerDiscovery(ctx(), { questionId, answer })
+      if (op === 'assume') return decideDiscoveryAssumption(ctx(), { assumptionId, status, note })
+      if (op === 'nfr') return answerDiscoveryNfr(ctx(), { key, value })
+      if (op === 'approve') return approveDiscovery(ctx(), { stage })
+      if (op === 'reopen') {
+        if (!stage) throw new Error('reopen needs stage')
+        return reopenDiscovery(ctx(), { stage })
+      }
+      if (op === 'screens') return startScreens(ctx(), { order, drafters })
+      if (op === 'screen_agents') return planScreenAgents(ctx(), { drafters, screens })
+      if (op === 'screen') {
+        const parsed = Screen.safeParse(screen)
+        if (!parsed.success) throw new Error(`Invalid screen: ${parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}`)
+        return writeScreen(ctx(), { screen: parsed.data })
+      }
+      return revealDiscovery(ctx())
     }),
   )
 
@@ -263,7 +320,7 @@ export function registerTools(server, session) {
       threadId: z.string().optional(),
       folder: z.string().optional(),
       ref: z.string().optional(),
-      view: z.enum(['flows', 'classes', 'execution', 'brief', 'chat']).optional().describe('for a new thread on a class, task or brief item; chat: the canvas chat'),
+      view: z.enum(['flows', 'classes', 'execution', 'discovery', 'chat']).optional().describe('for a new thread on a class, task or discovery item; chat: the canvas chat'),
       resolve: z.boolean().optional(),
     },
     run(({ op, include, ...args }) => {

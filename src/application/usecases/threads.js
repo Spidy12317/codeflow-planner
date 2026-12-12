@@ -1,7 +1,7 @@
 import { describeRef } from '../../domain/plan/model.js'
 import { addMessage, awaitingClaude, setThreadStatus } from '../../domain/plan/threads.js'
 
-const VIEW_ITEM = { classes: 'class', execution: 'task', brief: 'brief item' }
+const VIEW_ITEM = { classes: 'class', execution: 'task', discovery: 'discovery item' }
 export const aboutThread = (t, tabs) =>
   t.view === 'chat' ? 'canvas chat' : t.view && t.view !== 'flows' ? `${VIEW_ITEM[t.view] || t.view} ${t.ref}` : describeRef(tabs[t.folder], t.ref) || 'general'
 
@@ -29,7 +29,10 @@ export function postMessage({ repo }, msg) {
   if (!msg.text?.trim()) throw new Error('Message text is empty')
   if (msg.author === 'claude' && !msg.threadId && !msg.folder && !msg.view) throw new Error('Pass threadId to reply, or folder (+ ref) to start a thread')
   const threads = repo.readThreads()
-  const thread = addMessage(threads, { ...msg, text: msg.text.trim() })
+  // Claude writing in the chat without a thread carries on the latest conversation; only the
+  // user starts a new one (New chat on the canvas).
+  const chat = msg.author === 'claude' && !msg.threadId && msg.view === 'chat' && threads.filter((t) => t.view === 'chat').at(-1)
+  const thread = addMessage(threads, { ...msg, ...(chat && { threadId: chat.id }), text: msg.text.trim() })
   if (msg.resolve) thread.status = 'resolved'
   return { thread, write: repo.writeThreads(threads) }
 }

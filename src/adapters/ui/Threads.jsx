@@ -149,7 +149,7 @@ export function Discussion({ folder, refId, view = 'flows', threads, onSend, onS
 export function aboutThread(t, tabs) {
   if (viewOf(t) === 'chat') return 'Canvas chat'
   if (!t.ref) return 'General'
-  if (viewOf(t) === 'brief') return `Discovery item ${t.ref}`
+  if (viewOf(t) === 'discovery') return `Discovery item ${t.ref}`
   if (viewOf(t) === 'classes') return `class ${t.ref.split('.').pop()}`
   if (viewOf(t) === 'execution') return `task ${t.ref}`
   return describeRef(tabs[t.folder], t.ref)

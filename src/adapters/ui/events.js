@@ -1,6 +1,6 @@
 // One server-sent-events connection per page. The server pushes plan files changed outside
 // the canvas (Claude via MCP, hand edits): event name = kind (tab | threads | project |
-// classes | execution | diagram | brief), data = the file's JSON. "link" says which agent owns
+// classes | execution | diagram | discovery), data = the file's JSON. "link" says which agent owns
 // the canvas and whether canvas messages can wake it. "bye" means the session ended.
 
 const target = new EventTarget()
@@ -13,7 +13,7 @@ function setStatus(s) {
   target.dispatchEvent(new CustomEvent('status', { detail: s }))
 }
 
-const KINDS = ['tab', 'threads', 'project', 'classes', 'execution', 'diagram', 'brief']
+const KINDS = ['tab', 'threads', 'project', 'classes', 'execution', 'diagram', 'discovery']
 // agent: display name or null; linked: messages can wake it; listening: it is waiting now.
 let link = { agent: null, linked: false, listening: false }
 

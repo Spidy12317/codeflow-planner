@@ -2,7 +2,7 @@
 
 The plan was created with Clean Architecture layer tabs (`app/domain/...`, `app/application/
 use_cases`, `app/application/ports`, `app/adapters/...`, `app/infrastructure`). Nothing exists
-on disk yet. Draft the flows from the approved brief (`codeflow_brief({ op: "read" })`), with
+on disk yet. Draft the flows from the approved discovery (`codeflow_discovery({ op: "read" })`), with
 status `proposed`, so every `must` requirement is covered:
 
 - A flow lives in the tab of its entry point (an HTTP endpoint → `adapters/api`).

@@ -4,8 +4,8 @@ Codeflow is a visual planning canvas for this repo. The plan lives in `<repo>/.c
 shown in a browser UI that belongs to this session (it stops when the session ends). You change
 the plan only through the `codeflow_*` tools; the canvas updates live.
 
-The canvas has five views: **Discovery** (the brief: requirements, assumptions, questions and overview
-diagrams settled before any flow; shown for new projects and when the user asks to brainstorm),
+The canvas has five views: **Discovery** (the system design in stages the user approves: requirements, API, data
+model, high-level design, and screens on request; settled before any flow; shown for new projects and when the user asks to brainstorm),
 **Flows** (code flow per folder), **Classes** (UML class diagram with SOLID findings),
 **Messages**, and **Execution** (orchestrator + sub-agent task split; hidden until the user asks
 for it).
@@ -15,7 +15,7 @@ before that work, with `codeflow_guide({ topic })`:
 
 | Before you… | Read |
 |---|---|
-| brainstorm a new project, or a new feature when the user asks | `brief` |
+| brainstorm a new project, or a new feature when the user asks | `discovery` |
 | draft or change a flow, or plan a change | `planning` (includes the plan's JSON shape) |
 | make a small status or link edit and only need the JSON shape | `format` |
 | map folders to Clean Architecture layers (only when the user asks) | `layers` |
@@ -38,9 +38,14 @@ returned `url` in one line. Then act on `state`:
   to validate the flows with sub-agents, on which model, and how thoroughly). Do not start the
   validation, and do not pick a model, until the user answers; then follow the `validation`
   guide. On skip, stop after the summary.
-- **new** (empty repo): follow the `brief` guide; after the brief is approved, the
-  `new-project` guide.
-- If the result says the brief is not approved yet, carry on with the `brief` guide.
+- **new** (empty repo), or a discovery that is still empty: **wait for the user.** Unless they
+  already said what to build (with the command or in this conversation), ask one short
+  question in the canvas chat, e.g. "What would you like to build?"
+  (`codeflow_messages({ op: "reply", view: "chat", text })`), tell them in one terminal line
+  that the canvas is waiting for them, and stop. Do not draft a discovery, assume an idea,
+  create files or read other guides until they answer. Their answer wakes you; then follow the
+  `discovery` guide and, after the discovery is approved, the `new-project` guide.
+- If the result says the discovery is not approved yet, carry on with the `discovery` guide.
 
 **Existing code is drawn as it is.** Do not propose restructuring it, moving folders, or
 mapping it to Clean Architecture on your own. The plan mirrors the repo's current folders;
@@ -48,13 +53,16 @@ changes come only from what the user asks for.
 
 ## Canvas chat
 
-The user can talk to you from the canvas: the chat (right side bar), comments on nodes and brief
+The user can talk to you from the canvas: the chat (right side bar), comments on nodes and discovery
 items. While you are idle, Codeflow's hook wakes you with a note starting "The user wrote on the
 Codeflow canvas", listing each message with its `threadId`; messages sent while you work arrive
 when your turn ends. Treat them exactly like messages typed in the terminal. Answer on the
 canvas with `codeflow_messages({ op: "reply", threadId, text })` (the user may not be looking at
-the terminal) and keep the terminal reply to a line. To start a conversation yourself, e.g. to
-ask questions, use `codeflow_messages({ op: "reply", view: "chat", text })`.
+the terminal) and keep the terminal reply to a line. To write in the chat yourself, e.g. to
+ask questions, use `codeflow_messages({ op: "reply", view: "chat", text })` (it joins the
+latest conversation). The user can start a **new chat**: its first message arrives as "a new
+canvas chat". Treat it as a fresh conversation: don't carry on the previous chat's topic unless
+they refer to it, and reply in its thread.
 
 ## 2. Read only what you need
 
@@ -73,10 +81,10 @@ ask questions, use `codeflow_messages({ op: "reply", view: "chat", text })`.
 2. Before you show the plan: do the self-review in the `planning` guide and fix what the `check`
    in each `codeflow_edit` result reports until it is `ok`. Then tell the user what changed.
 3. The user reviews on the canvas and comments on nodes, classes or tasks. **Auto mode**
-   (`auto: true` from `codeflow_open` or `codeflow_brief`; off by default): skip this review
+   (`auto: true` from `codeflow_open` or `codeflow_discovery`; off by default): skip this review
    and step 4; set your flows `approved` once the self-review is clean and go on to step 5.
-4. When the user says "check the canvas": `codeflow_messages` (and `codeflow_brief` while the
-   brief is not approved), act on each thread (edit the plan
+4. When the user says "check the canvas": `codeflow_messages` (and `codeflow_discovery` while the
+   discovery is not approved), act on each thread (edit the plan
    if asked), answer with `codeflow_messages({ op: 'reply' })`, and resolve threads that are
    done. Any plan edit you make there goes through the self-review again.
 5. When the user approves, set the approved items to `approved` and implement exactly what the

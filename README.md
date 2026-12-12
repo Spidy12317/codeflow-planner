@@ -10,10 +10,27 @@ several repos can each have their own canvas at the same time.
 The canvas is laid out like VS Code: an activity bar, a side bar, editor tabs and a status bar.
 It has five views:
 
-- **Discovery** (always in the activity bar; a new project opens on it, and you can brainstorm a feature in any repo), a whiteboard of frames and sticky notes: the goal, actors,
-  requirements (must / should / could), assumptions you confirm or reject, Claude's clarifying
-  questions with answer boxes, and overview diagrams (system context, overall flow, data flow,
-  user journeys; drawn as flow, swimlane or UML sequence). No flow is drafted until you approve it.
+- **Discovery** (always in the activity bar; a new project opens on it, and you can brainstorm a feature in any repo):
+  the system design as one whiteboard, a column per stage, each approved by you before Claude
+  drafts the next:
+  1. **Requirements**: the problem statement, actors, functional requirements derived from it
+     (must / should / could), and the non-functional questions as a list, a row each: users and traffic
+     (worked out into requests per second), reads or writes, data loss, availability, latency
+     per feature, cost, retention and storage, security and compliance.
+  2. **API**: endpoints, each linked to the requirements it serves.
+  3. **Data model**: entities, fields and relations (and, from them, the storage estimate).
+  4. **High-level design**: the architecture and overview diagrams (flow, swimlane or UML
+     sequence), decisions with the options weighed, and risks with their mitigation.
+  5. **Screens**: HTML mockups of each screen with one shared stylesheet, only when you ask for
+     them. You choose the order (the backend first with the screens alongside, or the screens first:
+     nothing is built until you approve them) and who drafts them: one sub-agent per screen on
+     Haiku reviewed by Sonnet, on Sonnet reviewed by Opus, or Claude itself. Open a mockup full size to click through
+     the screens, and ask for changes on any of them. The approved mockups are the starting
+     point for the real pages.
+
+  Claude drafts each stage; you click options, confirm (✓) or reject (✕), and edit in place.
+  Changing an approved stage flags the stages built on it for review. No flow is drafted
+  until every stage up to the high-level design is approved.
 - **Flows**: one tab per repo folder, each holding code flows (sequence of steps, drill-down panels).
 - **Classes**: a UML class diagram in Clean Architecture swimlanes, with dependency-rule errors and
   SOLID warnings (SRP, OCP, LSP, ISP, DIP).
@@ -36,17 +53,19 @@ It has five views:
 | Read a UML arrow | hover it: "A composes B · via self.repo" |
 | Split work between sub-agents | drag task cards between columns or onto a card; drag a column header to reorder agents |
 
-On the Discovery board, requirements and assumptions are line-by-line cards (assumptions with ✓ / ✕ per line); answered questions shrink to one row; each question has **Ask about this
+On the Discovery board, each stage column shows its state (draft, approved, needs review, locked) and an **Approve** button;
+hover a requirement to light up the endpoints, entities and screens built on it, and zoom out for a
+summary of each stage. Requirements and assumptions are line-by-line cards (assumptions with ✓ / ✕ per line); answered questions shrink to one row; each question has **Ask about this
 question** for a follow-up that Claude answers on the tile (and may reword the question or its
 options). Press ▶ on a diagram's frame, or click the diagram and press Space, to play it step by step: a dot
 glides along each arrow and branches play together (⟲ replays, Esc stops). Drag frames by their ⠿ title and diagram boxes anywhere in their frame; **Tidy layout**
-resets both. Anything you moved stays where you put it when the brief is updated; it only shifts
+resets both. Anything you moved stays where you put it when the discovery is updated; it only shifts
 (to the nearest free spot) if it would overlap something.
 
 **Chat** (right side bar, every view; ⌥⌘B or **Chat** in the status bar) talks to the Claude session that owns the canvas. While
 Claude is idle, a message wakes it like one typed in the terminal (green dot: listening); while
 it works, the message waits until its turn ends (amber dot). Claude answers in the chat.
-Comments on nodes and brief items reach it the same way. This works through the plugin's Stop
+Comments on nodes and discovery items reach it the same way. This works through the plugin's Stop
 hook (`hooks/hooks.json` → `build/canvas-watch.js`), so nothing else needs setting up.
 
 Other agents (Codex, Cursor, Antigravity…) can use the canvas through the same MCP server
@@ -85,9 +104,10 @@ kind of work (planning, layers, execution, validation…) are separate guides in
      with sub-agents, which model they run on (Haiku, Sonnet, Opus, or skip) and whether to
      also reword them into plain language. The question shows the size of the job; trivial
      flows are skipped and there is one sub-agent per ~30 flows (at most 6).
-   - **Empty repo**: the canvas opens on **Discovery**. Claude drafts it from your idea and asks
-     its clarifying questions in chat and on the canvas (answer in either place); once you
-     approve it, Claude drafts the flows into a Clean Architecture plan (`app/domain`,
+   - **Empty repo**: the canvas opens on **Discovery** and Claude asks in the canvas chat what you
+     want to build, then waits: nothing is drafted or assumed until you answer. From your idea it
+     drafts the discovery stage by stage and asks its clarifying questions in chat and on the
+     canvas (answer in either place); once you approve it, Claude drafts the flows into a Clean Architecture plan (`app/domain`,
      `app/application/use_cases|ports`, `app/adapters/...`, `app/infrastructure`). Nothing is
      created on disk until you approve the flows (or, in auto mode, Claude's self-review passes)
      and Claude runs `codeflow_project({ scaffold: true })`.
@@ -95,7 +115,7 @@ kind of work (planning, layers, execution, validation…) are separate guides in
    canvas" → Claude replies and edits → you approve → Claude implements and updates statuses.
    **Auto mode** (Settings, the Discovery side bar or ⌘K; off by default, `AUTO` in the status bar
    when on) skips the flow review: Claude approves its own flows after its self-review and
-   implements straight away. The brief and sub-agent models still need you.
+   implements straight away. The discovery and sub-agent models still need you.
 3. `codeflow_classes` re-checks the architecture before and after implementing.
 4. "Plan the execution" makes Claude propose sub-agents and tasks; "execute the plan" runs them
    wave by wave, exactly as assigned on the canvas. Agents without a model are not started
@@ -106,8 +126,8 @@ kind of work (planning, layers, execution, validation…) are separate guides in
 | Tool | Purpose |
 |---|---|
 | `codeflow_open` | open or create `<root>/.codeflow`, start this session's canvas |
-| `codeflow_guide` | one part of the protocol (`brief`, `planning`, `format`, `layers`, `new-project`, `execution`, `validation`) |
-| `codeflow_brief` | read / write the brief, record chat answers and assumption decisions, approve (when you say so), reveal |
+| `codeflow_guide` | one part of the protocol (`discovery`, `planning`, `format`, `layers`, `new-project`, `execution`, `validation`) |
+| `codeflow_discovery` | read / write the discovery stage by stage, record chat answers (questions, assumptions, non-functional answers), approve or reopen a stage (when you say so), start screens (when you ask), reveal; draft screens with sub-agents on the tier you chose (`screen_agents`) and save one screen at a time (`screen`) |
 | `codeflow_read` | overview (flow counts + the completeness check), or one folder tab / flow as `json`, a compact `outline`, or a `list` of flows |
 | `codeflow_validate` | size of a flow validation and the questions to ask; with the user's `model` and `rewrite`, one prompt per sub-agent |
 | `codeflow_project` | set name, folders, layer mapping, `auto` mode; `scaffold` creates the planned folders (new projects, after approval) |
@@ -128,7 +148,7 @@ Long lists in tool results are cut to the first 8 with a count of the rest, so r
 | `tabs/<folder>.json` | `{ folder, flows, positions? }` (`/` in the folder name becomes `__`) |
 | `classes.json` | last class model and findings (regenerated, safe to delete) |
 | `execution.json` | `{ visible, orchestrator, agents, tasks }` |
-| `brief.json` | `{ visible, status, title, goal, actors, requirements, assumptions, constraints, outOfScope, questions, diagrams }` |
+| `discovery.json` | `{ visible, status, rev, stages, title, goal, actors, requirements, nfr, constraints, outOfScope, apis, entities, relations, diagrams, decisions, risks, screens, assumptions, questions, positions }` |
 | `diagram.json` | class positions you set by dragging in the Classes view |
 | `threads.json` | message threads |
 | `.session.json` | URL and pid of the live canvas, and the pid of the Claude session that owns it (gitignored) |

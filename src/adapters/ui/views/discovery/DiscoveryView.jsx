@@ -1,34 +1,35 @@
 import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
-import { ReactFlow, ReactFlowProvider, Background, BaseEdge, EdgeText, Controls, MiniMap, Handle, Position, applyNodeChanges, getBezierPath, getSmoothStepPath, useInternalNode, useNodesInitialized, useReactFlow } from '@xyflow/react'
+import { ReactFlow, ReactFlowProvider, Background, BaseEdge, EdgeText, Controls, MiniMap, Handle, Position, applyNodeChanges, getBezierPath, getSmoothStepPath, useInternalNode, useNodesInitialized, useReactFlow, useStore } from '@xyflow/react'
 import { tip } from '../../tooltip.jsx'
-import { Markdown } from '../../markdown.jsx'
 import { Thinking } from '../../Chat.jsx'
-import { AgentName, agentName, useLink, who } from '../../agent.js'
-import { MEASURED, SECTION_FRAME, layoutBoard } from './boardLayout.js'
+import { AgentName, agentName, useLink } from '../../agent.js'
+import { LAYOUT_VERSION, MEASURED, SECTION_FRAME, layoutBoard, placed } from './boardLayout.js'
 import { SEQ, playWaves } from './diagramLayout.js'
-import { PRIORITIES, briefReadiness, normalizeBrief, validateBrief } from '../../../../domain/brief/model.js'
+import { Actions, Doc, FIELD, Followups, Highlight, useActions, useHighlight } from './context.js'
+import { Correction, ShortMessage } from './correction.jsx'
+import { ApisNode, DecisionsNode, EntityNode, EstimatesNode, NfrListNode, RisksNode, StageNode } from './stageNodes.jsx'
+import { MockupViewer, ScreenNode } from './mockups.jsx'
+import { DIAGRAM_LABEL, PRIORITIES, answerNfr, confirmNfr, diagramTitle, discoveryReadiness, normalizeDiscovery, validateDiscovery } from '../../../../domain/discovery/model.js'
+import { NEXT, SCREEN_DRAFTERS, STAGES, STAGE_LABEL, approveStage, coreApproved, reopenStage, requestScreens, restage, startDrafting } from '../../../../domain/discovery/stages.js'
 import { uid } from '../../../../domain/plan/model.js'
 
-// Discovery view (brief.json): the brainstorm before any flow, as a whiteboard. Every part of the brief is a
-// frame of sticky notes in a fixed grid (boardLayout.js); the user answers questions, decides
-// assumptions and edits requirements right on the notes, and approves in the side bar. Any
-// edit after approval puts the brief back to draft. Frames can be dragged; Tidy layout resets.
+// Discovery view (discovery.json): the system design before any flow, as one whiteboard with a
+// column per stage (boardLayout.js). The user answers questions, settles the non-functional
+// tiles, decides assumptions and edits right on the notes, and approves each stage on its
+// header. Editing a stage takes its approval away and flags the stages built on it.
+// Frames can be dragged; Tidy layout resets.
 
 const SECTIONS = [
-  ['goal', 'Goal'],
+  ['goal', 'Problem statement'],
   ['questions', 'Questions'],
   ['assumptions', 'Assumptions'],
-  ['requirements', 'Requirements'],
+  ['requirements', 'Functional'],
+  ['nfr', 'Non-functional'],
   ['actors', 'Actors'],
   ['constraints', 'Constraints'],
   ['outOfScope', 'Out of scope'],
 ]
 
-// Edits from the notes: { setGoal, answer, decide, setReq, add, remove, ask }; Followups: the
-// follow-up conversations on questions, by question id.
-const Actions = createContext(null)
-const useActions = () => useContext(Actions)
-const Followups = createContext({})
 // The diagram being played (▶ on its frame): { diagram, step, total, running, caption,
 // toggle(diagramId), restart() }. A step is a wave of arrows that animate together.
 const Playback = createContext({})
@@ -36,11 +37,8 @@ const STEP_MS = 1150 // one wave: the dot travels for TRAVEL_MS, then the boxes 
 const TRAVEL_MS = 1000
 const reducedMotion = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
 
-// Inputs inside notes must not pan, drag or zoom the board.
-const FIELD = 'nodrag nopan nowheel'
-
 // A text field in a note. Node data reaches the note a render after each edit, so the field
-// keeps its own text while focused and takes the brief's value otherwise.
+// keeps its own text while focused and takes the discovery's value otherwise.
 function Field({ as: Tag = 'input', value = '', onChange, className = '', ...rest }) {
   const [text, setText] = useState(value)
   const focused = useRef(false)
@@ -67,9 +65,10 @@ function Field({ as: Tag = 'input', value = '', onChange, className = '', ...res
 
 const FrameNode = memo(function FrameNode({ data }) {
   const play = useContext(Playback)
+  const { ids } = useHighlight()
   const mine = data.diagram && play.diagram === data.diagram
   return (
-    <div className={`bframe bt-${data.tone} ${data.diagram && play.picked === data.diagram ? 'picked' : ''}`}>
+    <div className={`bframe bt-${data.tone} ${data.diagram && play.picked === data.diagram ? 'picked' : ''} ${data.diagram && ids.has(data.diagram) ? 'hl-frame' : ''}`}>
       <div className="bf-head" {...tip(data.title, { desc: 'Drag here to move this frame (Tidy layout puts it back)', side: 'top' })}>
         <span className="bf-grip" aria-hidden="true">⠿</span>
         {data.diagram && (
@@ -93,9 +92,55 @@ const FrameNode = memo(function FrameNode({ data }) {
         )}
       </div>
       {data.empty && <div className="bf-empty">{data.empty}</div>}
+      {data.action === 'screens' && <AskScreens />}
+      {/* shown instead of the notes when zoomed out */}
+      <div className="bf-summary" aria-hidden="true">
+        <span>{data.title}</span>
+        {(data.sub || data.count !== undefined) && <small>{data.sub || data.count}</small>}
+      </div>
     </div>
   )
 })
+
+// Asking for screens: what comes first, the backend or the screens; then who drafts them.
+const DRAFTER_HINT = {
+  low: 'One sub-agent per screen on a small, fast model; a stronger model reviews them all.',
+  medium: 'One sub-agent per screen on a mid-size model; the strongest model reviews them all.',
+  self: 'No sub-agents: drafted in the main session.',
+}
+function AskScreens() {
+  const { askScreens } = useActions()
+  const link = useLink()
+  const [order, setOrder] = useState(null)
+  if (order)
+    return (
+      <div className="bf-choice">
+        <div className="bf-choice-q">
+          Who drafts them?
+          <button className={`link-btn ${FIELD}`} onClick={() => setOrder(null)}>Back</button>
+        </div>
+        {Object.entries(SCREEN_DRAFTERS).map(([value, { label }]) => (
+          <button key={value} className={`bf-choice-btn ${FIELD}`} onClick={() => askScreens(order, value)}>
+            <b>{value === 'self' ? `${AgentName(link)} drafts them itself` : label}</b>
+            <span>{DRAFTER_HINT[value]}</span>
+          </button>
+        ))}
+      </div>
+    )
+  return (
+    <div className="bf-choice">
+      <div className="bf-choice-q">How do you want to go?</div>
+      <button className={`bf-choice-btn ${FIELD}`} onClick={() => setOrder('backend-first')}>
+        <b>Backend first, screens alongside</b>
+        <span>{AgentName(link)} builds the backend now and drafts the screens in parallel. The web pages wait for your approval of the screens.</span>
+      </button>
+      <button className={`bf-choice-btn ${FIELD}`} onClick={() => setOrder('screens-first')}>
+        <b>Screens first, then the backend</b>
+        <span>{AgentName(link)} drafts the screens and builds nothing until you approve them.</span>
+      </button>
+    </div>
+  )
+}
 
 const GoalNode = memo(function GoalNode({ data }) {
   const { setGoal } = useActions()
@@ -191,24 +236,6 @@ const QuestionNode = memo(function QuestionNode({ data: { item: q } }) {
   )
 })
 
-// A message in a small space: markdown, clamped to a few lines with "Show more".
-function ShortMessage({ m }) {
-  const link = useLink()
-  const [full, setFull] = useState(false)
-  const long = m.text.length > 220 || m.text.split('\n').length > 4
-  return (
-    <div className={`bq-msg from-${m.author} ${long && !full ? 'clamped' : ''}`}>
-      <b>{who(m.author, link)}</b>
-      <Markdown text={m.text} />
-      {long && (
-        <button className={`link-btn ${FIELD}`} onClick={() => setFull(!full)}>
-          {full ? 'Show less' : 'Show more'}
-        </button>
-      )}
-    </div>
-  )
-}
-
 // Ask Claude about a question before answering it. The message wakes Claude like a chat
 // message; it answers here and may reword the question or its options.
 function Followup({ q, thread }) {
@@ -243,8 +270,8 @@ function Followup({ q, thread }) {
   )
 }
 
-// Assumptions: one card, a line each, grouped by what you decided; ✓ / ✕ on every line and
-// a correction box on rejected ones.
+// Assumptions: one card, a line each, grouped by what you decided; ✓ / ✕ on every line, and
+// on a rejected one what's true instead, which goes to Claude to check (Correction).
 const ASSUMPTION_GROUPS = [
   ['open', 'To confirm'],
   ['confirmed', 'Confirmed'],
@@ -270,7 +297,7 @@ const AssumptionsNode = memo(function AssumptionsNode({ data: { items } }) {
                   <button className={`bas-btn ok ${FIELD} ${a.status === 'confirmed' ? 'on' : ''}`} aria-label="Confirm" {...tip(a.status === 'confirmed' ? 'Undo confirm' : 'Confirm', { side: 'top' })} onClick={() => decide(a.id, { status: a.status === 'confirmed' ? 'open' : 'confirmed' })}>✓</button>
                   <button className={`bas-btn no ${FIELD} ${a.status === 'rejected' ? 'on' : ''}`} aria-label="Reject" {...tip(a.status === 'rejected' ? 'Undo reject' : 'Reject', { side: 'top' })} onClick={() => decide(a.id, { status: a.status === 'rejected' ? 'open' : 'rejected' })}>✕</button>
                 </div>
-                {a.status === 'rejected' && <Field className="bnote-input bas-note" value={a.note || ''} placeholder="What's true instead?" onChange={(note) => decide(a.id, { note })} aria-label={`Correction: ${a.text}`} />}
+                <Correction item={a} kind="assumption" />
               </div>
             ))}
           </section>
@@ -286,11 +313,11 @@ const NFR_TIP = tip('Non-functional requirement', { desc: 'How well it must work
 // Requirements: one card, one line each, grouped by priority; change a priority in place.
 const ReqsNode = memo(function ReqsNode({ data: { items } }) {
   const { setReq, remove, add } = useActions()
+  const { ids, hover } = useHighlight()
   const [text, setText] = useState('')
-  const [nfr, setNfr] = useState(false)
   const submit = () => {
     if (!text.trim()) return
-    add('requirements', { text: text.trim(), priority: 'must', kind: nfr ? 'non-functional' : 'functional' })
+    add('requirements', { text: text.trim(), priority: 'must', kind: 'functional' })
     setText('')
   }
   return (
@@ -305,9 +332,10 @@ const ReqsNode = memo(function ReqsNode({ data: { items } }) {
               <span>{list.length}</span>
             </div>
             {list.map((r) => (
-              <div key={r.id} className="breq-row">
+              <div key={r.id} className={`breq-row ${ids.has(r.id) ? 'hl' : ids.size ? 'dim' : ''}`} onMouseEnter={() => hover(r.id)} onMouseLeave={() => hover(null)}>
                 <span className="breq-text">{r.text}</span>
                 {r.kind === 'non-functional' && <span className="bnote-chip" {...NFR_TIP}>NFR</span>}
+                {r.latencyMs > 0 && <span className="bnote-chip blat" {...tip('Target latency', { desc: 'Set in the Latency per feature tile' })}>{r.latencyMs >= 1000 ? `${r.latencyMs / 1000} s` : `${r.latencyMs} ms`}</span>}
                 <select className={`bprio pr-${r.priority} ${FIELD}`} value={r.priority} onChange={(e) => setReq(r.id, { priority: e.target.value })} aria-label="Priority">
                   {PRIORITIES.map((x) => (
                     <option key={x}>{x}</option>
@@ -321,9 +349,6 @@ const ReqsNode = memo(function ReqsNode({ data: { items } }) {
       })}
       <div className="blist-add">
         <input className={`bnote-input ${FIELD}`} value={text} placeholder={PLACEHOLDER.requirements} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && submit()} />
-        <label className={`badder-nfr ${FIELD}`} {...NFR_TIP}>
-          <input type="checkbox" checked={nfr} onChange={(e) => setNfr(e.target.checked)} /> NFR
-        </label>
         <button className={`ins-add ${FIELD}`} onClick={submit}>Add</button>
       </div>
     </div>
@@ -495,13 +520,31 @@ const SeqNode = memo(function SeqNode({ data: { diagram } }) {
   )
 })
 
-const nodeTypes = { frame: FrameNode, goal: GoalNode, list: ListNode, question: QuestionNode, assumptions: AssumptionsNode, reqs: ReqsNode, dnode: DiagramNode, band: BandNode, seq: SeqNode }
+const nodeTypes = {
+  frame: FrameNode,
+  stage: StageNode,
+  goal: GoalNode,
+  list: ListNode,
+  question: QuestionNode,
+  assumptions: AssumptionsNode,
+  reqs: ReqsNode,
+  nfrs: NfrListNode,
+  estimates: EstimatesNode,
+  apis: ApisNode,
+  entity: EntityNode,
+  decisions: DecisionsNode,
+  risks: RisksNode,
+  screen: ScreenNode,
+  dnode: DiagramNode,
+  band: BandNode,
+  seq: SeqNode,
+}
 
 // Playback of one diagram, a wave at a time; ends on the last wave.
-function usePlayback(brief) {
+function usePlayback(discovery) {
   const [play, setPlay] = useState(null) // { diagram, step, running, tick }
   const [picked, setPicked] = useState(null) // the diagram Space plays: the last one clicked
-  const diagram = play && brief.diagrams.find((d) => d.id === play.diagram)
+  const diagram = play && discovery.diagrams.find((d) => d.id === play.diagram)
   const waves = useMemo(() => (diagram ? playWaves(diagram) : []), [diagram])
   const total = waves.length
   useEffect(() => {
@@ -558,11 +601,15 @@ function usePlayback(brief) {
   }
 }
 
-function Board({ brief, theme, focus, onMove }) {
+// Below this zoom the notes are too small to read: frames show their title and count instead.
+const SUMMARY_ZOOM = 0.25
+
+function Board({ discovery, stage, theme, focus, onMove }) {
   const rf = useReactFlow()
-  const play = usePlayback(brief)
+  const zoomedOut = useStore((s) => s.transform[2] < SUMMARY_ZOOM)
+  const play = usePlayback(discovery)
   const [sizes, setSizes] = useState({})
-  const built = useMemo(() => layoutBoard(brief, sizes, brief.positions || {}), [brief, sizes])
+  const built = useMemo(() => layoutBoard(discovery, sizes, placed(discovery)), [discovery, sizes])
 
   // Local nodes so frames follow the pointer while dragged; keep measured sizes across rebuilds.
   const [nodes, setNodes] = useState(built.nodes)
@@ -587,7 +634,7 @@ function Board({ brief, theme, focus, onMove }) {
     [types],
   )
 
-  // Open on what needs the user: goal, questions and assumptions, at a readable zoom.
+  // Open on the stage being worked on, at a readable zoom.
   const ready = useNodesInitialized()
   const opened = useRef(false)
   // A section picked in the side bar flies there; one picked before the board was ready waits
@@ -599,9 +646,11 @@ function Board({ brief, theme, focus, onMove }) {
       rf.fitView({ nodes: [{ id: focus.id }], padding: 0.12, maxZoom: 1.1, duration: 400 })
     } else if (!opened.current) {
       opened.current = true
-      rf.fitView({ nodes: [{ id: 'f-goal' }, { id: 'f-questions' }, { id: 'f-assumptions' }], padding: 0.08, maxZoom: 1 })
+      const open = stage || 'requirements'
+      const ids = built.nodes.filter((n) => n.id === `stage-${open}` || (n.type === 'frame' && n.data.stage === open)).map((n) => ({ id: n.id }))
+      rf.fitView({ nodes: open === 'requirements' ? [{ id: 'stage-requirements' }, { id: 'f-goal' }, { id: 'f-questions' }, { id: 'f-requirements' }] : ids, padding: 0.08, maxZoom: 1 })
     }
-  }, [ready, focus, rf])
+  }, [ready, focus, rf]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // While a diagram plays: done steps stay lit, the current arrow carries the dot and its
   // boxes glow, everything not reached yet in that diagram dims.
@@ -626,19 +675,54 @@ function Board({ brief, theme, focus, onMove }) {
     }
   }, [nodes, built.edges, play.diagram, play.step, play.tick, play.waves, play.total]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Tracing an actor (hover or click it in a diagram): what it reaches, following the arrows,
+  // stays lit and the rest of that diagram fades.
+  const [trace, setTrace] = useState(null) // the actor box's node id
+  const traced = useMemo(() => {
+    if (!trace) return shown
+    const prefix = trace.slice(0, trace.indexOf(':') + 1)
+    const lit = new Set([trace])
+    const litEdges = new Set()
+    let frontier = [trace]
+    while (frontier.length) {
+      const next = []
+      for (const e of shown.edges)
+        if (frontier.includes(e.source) && !litEdges.has(e.id)) {
+          litEdges.add(e.id)
+          if (!lit.has(e.target)) next.push(e.target)
+          lit.add(e.target)
+        }
+      frontier = next
+    }
+    const mark = (on) => (on ? ' tr-on' : ' tr-off')
+    return {
+      nodes: shown.nodes.map((n) => (n.type === 'dnode' && n.id.startsWith(prefix) ? { ...n, className: `${n.className || ''}${mark(lit.has(n.id))}` } : n)),
+      edges: shown.edges.map((e) => (e.id.startsWith(prefix) ? { ...e, className: `${e.className || ''}${mark(litEdges.has(e.id))}` } : e)),
+    }
+  }, [shown, trace])
+  const isActor = (n) => n.type === 'dnode' && n.data.node?.type === 'actor'
+
   return (
     <Playback.Provider value={play}>
     <ReactFlow
-      nodes={shown.nodes}
-      edges={shown.edges}
+      nodes={traced.nodes}
+      edges={traced.edges}
       nodeTypes={nodeTypes}
       edgeTypes={edgeTypes}
       onNodesChange={onNodesChange}
-      onNodeDragStop={(_, n) => (n.type === 'frame' || n.type === 'dnode') && onMove(n.id, { x: Math.round(n.position.x), y: Math.round(n.position.y) })}
+      onNodeDragStop={(_, n) => (n.type === 'frame' || n.type === 'dnode' || n.type === 'entity') && onMove(n.id, { x: Math.round(n.position.x), y: Math.round(n.position.y) })}
       // React Flow turns pointer events off on nodes that can't be selected or dragged unless
       // there's a click handler; the notes' buttons and fields need them.
-      onNodeClick={(_, n) => play.pick(n.type === 'frame' ? n.data.diagram || null : n.type === 'dnode' || n.type === 'band' || n.type === 'seq' ? n.parentId?.replace(/^f-d-/, '') : null)}
-      onPaneClick={() => play.pick(null)}
+      onNodeMouseEnter={(_, n) => isActor(n) && setTrace(n.id)}
+      onNodeMouseLeave={(_, n) => isActor(n) && setTrace(null)}
+      onNodeClick={(_, n) => {
+        if (isActor(n)) setTrace((t) => (t === n.id ? null : n.id))
+        play.pick(n.type === 'frame' ? n.data.diagram || null : n.type === 'dnode' || n.type === 'band' || n.type === 'seq' ? n.parentId?.replace(/^f-d-/, '') : null)
+      }}
+      onPaneClick={() => {
+        play.pick(null)
+        setTrace(null)
+      }}
       nodesConnectable={false}
       elementsSelectable={false}
       deleteKeyCode={null}
@@ -648,6 +732,7 @@ function Board({ brief, theme, focus, onMove }) {
       zoomOnPinch
       zoomOnScroll={false}
       colorMode={theme}
+      className={zoomedOut ? 'zoomed-out' : ''}
       proOptions={{ hideAttribution: true }}
     >
       <Background gap={24} size={1.2} color={theme === 'dark' ? '#2a3040' : '#c3c9d5'} />
@@ -668,82 +753,170 @@ export function AutoSwitch({ auto, onChange }) {
   )
 }
 
-export function BriefView({ doc, save, project, setAuto, theme, chatOpen, onOpenChat, threads = [], onSend, onThreadStatus }) {
-  const link = useLink()
-  const brief = useMemo(() => normalizeBrief(doc || {}), [doc])
-  const ready = useMemo(() => briefReadiness(brief), [brief])
-  const problems = useMemo(() => validateBrief(brief), [brief])
-  const [focus, setFocus] = useState(null)
-  const latest = useRef(brief)
-  latest.current = brief
+// What each item is linked to across stages: a requirement to the endpoints serving it, the
+// decisions driven by it and the system flows covering it, an endpoint to the screens calling it. Hovering one lights up its
+// links and theirs (requirement → endpoint → screen).
+function linksOf(d) {
+  const links = new Map()
+  const link = (a, b) => {
+    for (const [x, y] of [[a, b], [b, a]]) links.set(x, (links.get(x) || new Set()).add(y))
+  }
+  for (const a of d.apis) for (const r of a.serves) link(a.id, r)
+  for (const s of d.screens) for (const c of s.calls) link(s.id, c)
+  for (const x of d.decisions) for (const r of x.drivenBy || []) link(x.id, r)
+  for (const x of d.diagrams) for (const r of x.covers || []) link(x.id, r)
+  return links
+}
 
-  // Every edit changes what was approved, so it needs approving again. Layout moves don't.
+const STATE_TONE = { approved: 'ok', review: 'warn', draft: 'now' }
+
+export function DiscoveryView({ doc, save, project, setAuto, theme, chatOpen, onOpenChat, threads = [], onSend, onThreadStatus }) {
+  const link = useLink()
+  const discovery = useMemo(() => normalizeDiscovery(doc || {}), [doc])
+  const ready = useMemo(() => discoveryReadiness(discovery), [discovery])
+  const problems = useMemo(() => validateDiscovery(discovery), [discovery])
+  const [focus, setFocus] = useState(null)
+  const [viewing, setViewing] = useState(null) // the screen open full size
+
+  const latest = useRef(discovery)
+  latest.current = discovery
+
+  // Saves a changed copy. A stage whose content changed loses its approval and the stages
+  // built on it are flagged for review; moving things on the board changes no stage.
   const change = useCallback(
     (fn) => {
-      const next = structuredClone(latest.current)
+      const prev = latest.current
+      const next = structuredClone(prev)
       fn(next)
-      next.status = 'draft'
+      restage(prev, next)
+      next.status = coreApproved(next) ? 'approved' : 'draft'
       save(next)
     },
     [save],
   )
+  // The latest chat thread, so a message sent from the board joins the conversation.
+  const chatThread = useMemo(() => threads.filter((t) => t.view === 'chat').at(-1)?.id, [threads])
   const actions = useMemo(
     () => ({
       setGoal: (goal) => change((b) => (b.goal = goal)),
       answer: (id, answer) => change((b) => (b.questions.find((q) => q.id === id).answer = answer)),
-      decide: (id, fields) => change((b) => Object.assign(b.assumptions.find((a) => a.id === id), fields)),
+      decide: (id, fields) => change((b) => Object.assign(b.assumptions.find((a) => a.id === id) || b.nfr.security.find((s) => s.id === id), fields)),
       setReq: (id, fields) => change((b) => Object.assign(b.requirements.find((r) => r.id === id), fields)),
+      setItem: (list, id, fields) => change((b) => Object.assign(b[list].find((x) => x.id === id), fields)),
       add: (list, item) => change((b) => b[list].push({ id: uid(list[0]), ...item })),
       remove: (list, id) => change((b) => (b[list] = b[list].filter((x) => x.id !== id))),
+      nfr: (key, value) => change((b) => answerNfr(b, key, value)),
+      confirm: (key, on) => change((b) => confirmNfr(b, key, on)),
+      // Approving wakes Claude to draft what comes next; the next stage shows it working.
+      approve: (stage) => {
+        const next = NEXT[stage]
+        change((b) => {
+          approveStage(b, stage)
+          startDrafting(b, next)
+        })
+        const text = next === 'flows' ? `Approved ${STAGE_LABEL[stage]}. The discovery is complete: go ahead and draft the flows.` : `Approved ${STAGE_LABEL[stage]}. Go ahead with the ${STAGE_LABEL[next]}.`
+        onSend?.({ view: 'chat', text, ...(chatThread && { threadId: chatThread }) })
+      },
+      reopen: (stage) => change((b) => reopenStage(b, stage)),
+      // The user asks for screens: what comes first (SCREEN_ORDERS) and who drafts them.
+      askScreens: (order, drafters) => {
+        change((b) => {
+          requestScreens(b, order, drafters)
+          startDrafting(b, 'screens')
+        })
+        const who = drafters === 'self' ? 'Draft them yourself.' : `Draft them with sub-agents: ${SCREEN_DRAFTERS[drafters].label}.`
+        const text = `${order === 'screens-first' ? 'Please draft the screens first. Hold the backend implementation until I approve them.' : 'Please draft the screens. Go ahead with the backend implementation now and work on the screens alongside; build the web pages once I approve the screens.'} ${who}`
+        onSend?.({ view: 'chat', text, ...(chatThread && { threadId: chatThread }) })
+      },
+      openScreen: (id) => setViewing(id),
       seen: (threadId) => onThreadStatus?.(threadId, 'resolved'),
-      ask: (questionId, threadId, text) => onSend?.({ view: 'brief', ref: questionId, text, ...(threadId && { threadId }) }),
+      ask: (questionId, threadId, text) => onSend?.({ view: 'discovery', ref: questionId, text, ...(threadId && { threadId }) }),
     }),
-    [change, onSend, onThreadStatus],
+    [change, onSend, onThreadStatus, chatThread],
   )
   // Latest follow-up thread per question.
-  const followups = useMemo(() => Object.fromEntries(threads.filter((t) => t.view === 'brief' && t.ref).map((t) => [t.ref, t])), [threads])
-  const move = (id, pos) => save({ ...latest.current, positions: { ...latest.current.positions, [id]: pos } })
-  const approve = (approved) => save({ ...brief, status: approved ? 'approved' : 'draft' })
+  const followups = useMemo(() => Object.fromEntries(threads.filter((t) => t.view === 'discovery' && t.ref).map((t) => [t.ref, t])), [threads])
+  const move = (id, pos) => save({ ...latest.current, positions: { ...placed(latest.current), [id]: pos }, positionsLayout: LAYOUT_VERSION })
 
-  const counts = { questions: ready.openQuestions.length, assumptions: ready.openAssumptions.length }
-  const empty = !brief.goal && !brief.requirements.length && !brief.questions.length && !brief.diagrams.length
+  const links = useMemo(() => linksOf(discovery), [discovery])
+  const [hovered, hover] = useState(null)
+  const highlight = useMemo(() => {
+    if (!hovered) return { ids: new Set(), hover }
+    const ids = new Set([hovered])
+    for (const a of links.get(hovered) || []) {
+      ids.add(a)
+      for (const b of links.get(a) || []) ids.add(b)
+    }
+    return { ids: ids.size > 1 ? ids : new Set(), hover }
+  }, [hovered, links])
+  // What Claude is drafting after an approval, until it has written that stage (the drafting
+  // mark clears) or answered in the chat since.
+  const drafting = useMemo(() => {
+    const d = discovery.drafting
+    const replied = d && threads.some((t) => t.view === 'chat' && t.messages.some((m) => m.author === 'claude' && m.at > d.since))
+    return d && !replied ? d : null
+  }, [discovery.drafting, threads])
+  const doc_ = useMemo(() => ({ discovery, ready, drafting }), [discovery, ready, drafting])
+
+  const counts = { questions: ready.openQuestions.length, assumptions: ready.openAssumptions.length, nfr: ready.stages.requirements.open.length }
+  const empty = !discovery.goal && !discovery.requirements.length && !discovery.questions.length && !discovery.diagrams.length
+  const fly = (id) => setFocus({ id, n: Date.now() })
+  const designed = discovery.apis.length + discovery.entities.length + discovery.decisions.length + discovery.risks.length + discovery.diagrams.length + discovery.screens.length > 0
 
   // Nothing to look at yet: the idea starts in the chat.
   useEffect(() => {
     if (empty && doc !== undefined) onOpenChat?.()
   }, [empty, doc === undefined]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  const current = ready.stage
   return (
     <>
       <aside className="sidebar">
         <div className="side-title">Discovery</div>
-        <div className={`bstatus bs-${brief.status}`}>{brief.status === 'approved' ? '✓ Approved' : 'Draft'}</div>
+        <div className={`bstatus bs-${discovery.status}`}>{discovery.status === 'approved' ? '✓ Approved' : current ? `Stage: ${STAGE_LABEL[current]}` : 'Draft'}</div>
         <p className="side-note">
           {empty
-            ? <>Describe your idea in the <b>chat</b> on the right. {AgentName(link)} lays out what to build here.</>
-            : brief.status === 'approved'
-              ? <>Tell {agentName(link)} <b>"go"</b> in the chat to draft the flows from it.</>
-              : <>Answer the questions, confirm or reject the assumptions, then approve. Send <b>"done"</b> in the chat when you want {agentName(link)} to pick up your answers.</>}
+            ? <>Describe your idea in the <b>chat</b> on the right. {AgentName(link)} lays out what to build here, one stage at a time.</>
+            : discovery.status === 'approved'
+              ? <>{AgentName(link)} drafts the flows from it next.</>
+              : <>Work through <b>{STAGE_LABEL[current]}</b>: answer, confirm or change what {agentName(link)} suggested, then approve it on its header: {agentName(link)} starts on the next stage. Send <b>"done"</b> in the chat when you want {agentName(link)} to pick up your answers before that.</>}
         </p>
         {!empty && (
-          <nav className="bnav" aria-label="Brief sections">
+          <nav className="bnav" aria-label="Discovery stages">
+            <div className="side-label">Stages</div>
+            {STAGES.map((s, i) => {
+              const state = ready.stages[s].state
+              return (
+                <button key={s} className={`trow bnav-stage ${s === current ? 'on' : ''}`} onClick={() => fly(`stage-${s}`)}>
+                  <span className={`bnav-n st-${state}`}>{state === 'approved' ? '✓' : i + 1}</span>
+                  <span className="tlabel">{STAGE_LABEL[s]}</span>
+                  {STATE_TONE[state] && state !== 'approved' && <span className={`tbadge-sm tone-${STATE_TONE[state]}`}>{state === 'review' ? 'review' : s === current ? 'now' : 'draft'}</span>}
+                </button>
+              )
+            })}
+            <div className="side-label">Requirements</div>
             {SECTIONS.map(([id, label]) => (
-              <button key={id} className="trow" onClick={() => setFocus({ id: SECTION_FRAME[id], n: Date.now() })}>
+              <button key={id} className="trow" onClick={() => fly(SECTION_FRAME[id])}>
                 <span className="tlabel">{label}</span>
                 {counts[id] > 0 && <span className="tbadge-sm">{counts[id]} open</span>}
               </button>
             ))}
-            {brief.diagrams.length > 0 && <div className="side-label">Diagrams</div>}
-            {brief.diagrams.map((d) => (
-              <button key={d.id} className="trow" onClick={() => setFocus({ id: `f-d-${d.id}`, n: Date.now() })}>
-                <span className="tlabel">{d.title}</span>
+            {designed && <div className="side-label">Design</div>}
+            {discovery.apis.length > 0 && <button className="trow" onClick={() => fly('f-api')}><span className="tlabel">Endpoints</span></button>}
+            {discovery.entities.length > 0 && <button className="trow" onClick={() => fly('f-entities')}><span className="tlabel">Entities</span></button>}
+            {discovery.decisions.length > 0 && <button className="trow" onClick={() => fly('f-decisions')}><span className="tlabel">Decisions</span></button>}
+            {discovery.risks.length > 0 && <button className="trow" onClick={() => fly('f-risks')}><span className="tlabel">Risks</span></button>}
+            {discovery.diagrams.map((d) => (
+              <button key={d.id} className="trow" onClick={() => fly(`f-d-${d.id}`)}>
+                <span className="tlabel">{diagramTitle(discovery, d) || DIAGRAM_LABEL[d.kind]}</span>
               </button>
             ))}
+            {discovery.screens.length > 0 && <button className="trow" onClick={() => fly('f-screens')}><span className="tlabel">Screens</span></button>}
           </nav>
         )}
         {ready.missing.length > 0 && !empty && (
           <div className="side-section">
-            <div className="side-label">Still missing</div>
+            <div className="side-label">Still missing in {STAGE_LABEL[current]}</div>
             {ready.missing.map((m) => (
               <div key={m} className="finding-row">{m}</div>
             ))}
@@ -758,44 +931,37 @@ export function BriefView({ doc, save, project, setAuto, theme, chatOpen, onOpen
           </div>
         )}
         <div className="side-section bside-foot">
-          {!empty && Object.keys(brief.positions || {}).length > 0 && (
-            <button className="ins-btn" onClick={() => save({ ...brief, positions: {} })} {...tip('Tidy layout', { desc: 'Put every frame and diagram box back where the layout puts it' })}>
+          {!empty && Object.keys(placed(discovery)).length > 0 && (
+            <button className="ins-btn" onClick={() => save({ ...discovery, positions: {}, positionsLayout: LAYOUT_VERSION })} {...tip('Tidy layout', { desc: 'Put every frame and diagram box back where the layout puts it' })}>
               Tidy layout
             </button>
           )}
           <AutoSwitch auto={project?.auto} onChange={setAuto} />
-          {brief.status === 'approved' ? (
-            <button className="ins-btn" onClick={() => approve(false)}>Reopen</button>
-          ) : (
-            <button
-              className="ins-btn tone-primary"
-              disabled={empty}
-              onClick={() => approve(true)}
-              {...tip('Approve', { desc: ready.settled ? `${AgentName(link)} drafts the flows from it next` : `Still open: ${[counts.questions && `${counts.questions} question(s)`, counts.assumptions && `${counts.assumptions} assumption(s)`, ready.missing.length && `${ready.missing.length} missing part(s)`].filter(Boolean).join(', ')}. You can approve anyway.` })}
-            >
-              Approve
-            </button>
-          )}
         </div>
       </aside>
 
       <main className="editor">
         {empty ? (
-          <div className="brief-empty">
+          <div className="discovery-empty">
             <div className="empty-state">
-              <div className="empty-title">Nothing brainstormed yet</div>
-              <p className="empty-hint">Describe what you want to build in the chat. {AgentName(link)} lays out the goal, requirements, assumptions, questions and diagrams here as a board.</p>
+              <div className="empty-title">Nothing designed yet</div>
+              <p className="empty-hint">Describe what you want to build in the chat. {AgentName(link)} lays it out here stage by stage: requirements, API, data model and high-level design, each for you to approve.</p>
               {!chatOpen && <button className="ins-btn tone-primary" onClick={onOpenChat}>Open chat</button>}
             </div>
           </div>
         ) : (
-          <div className="canvas brief-board">
+          <div className="canvas discovery-board">
             <Actions.Provider value={actions}>
-              <ReactFlowProvider>
-                <Followups.Provider value={followups}>
-                  <Board brief={brief} theme={theme} focus={focus} onMove={move} />
-                </Followups.Provider>
-              </ReactFlowProvider>
+              <Doc.Provider value={doc_}>
+                <Highlight.Provider value={highlight}>
+                  <ReactFlowProvider>
+                    <Followups.Provider value={followups}>
+                      <Board discovery={discovery} stage={current} theme={theme} focus={focus} onMove={move} />
+                      {viewing && <MockupViewer screenId={viewing} onScreen={setViewing} onClose={() => setViewing(null)} />}
+                    </Followups.Provider>
+                  </ReactFlowProvider>
+                </Highlight.Provider>
+              </Doc.Provider>
             </Actions.Provider>
           </div>
         )}
