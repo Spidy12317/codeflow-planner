@@ -14,10 +14,10 @@ import { classReport } from '../../application/usecases/classModel.js'
 import { checkPlan } from '../../application/usecases/checkPlan.js'
 import { planValidation } from '../../application/usecases/validatePlan.js'
 import { readExecution, revealExecution, setExecutionModel, setExecutionStatus, writeExecution } from '../../application/usecases/execution.js'
-import { answerDiscovery, answerDiscoveryNfr, approveDiscovery, decideDiscoveryAssumption, readDiscovery, reopenDiscovery, revealDiscovery, startScreens, writeDiscovery } from '../../application/usecases/discovery.js'
-import { ACTOR_KINDS, ASSUMPTION_STATUS, DIAGRAM_KINDS, DIAGRAM_STYLES, HTTP_METHODS, IMPACTS, NODE_TYPES, PRIORITIES, RELATION_KINDS, REQ_KINDS } from '../../domain/discovery/model.js'
-import { AVAILABILITY, FILES, NFR_KEYS, READ_WRITE, RETENTION_MONTHS } from '../../domain/discovery/nfr.js'
-import { SCREEN_DRAFTERS, SCREEN_ORDERS, STAGES } from '../../domain/discovery/stages.js'
+import { answerDiscovery, answerDiscoveryNfr, approveDiscovery, decideDiscoveryAssumption, markDrafting, readDiscovery, reopenDiscovery, revealDiscovery, startScreens, writeDiscovery } from '../../application/usecases/discovery.js'
+import { ACTOR_KINDS, ASSUMPTION_STATUS, DIAGRAM_KINDS, DIAGRAM_STYLES, GROUP_KINDS, HTTP_METHODS, IMPACTS, NODE_TYPES, PRIORITIES, RELATION_KINDS, REQ_KINDS } from '../../domain/discovery/model.js'
+import { AVAILABILITY, FILES, READ_WRITE, RETENTION_MONTHS } from '../../domain/discovery/nfr.js'
+import { DRAFTING_STAGES, SCREEN_DRAFTERS, SCREEN_ORDERS, STAGES } from '../../domain/discovery/stages.js'
 import { planScreenAgents, writeScreen } from '../../application/usecases/screenAgents.js'
 
 const CHECK = 'Returns check (plan completeness: unwired new flows, unlinked calls, broken links, wrong change types); fix what it reports before presenting the plan.'
@@ -208,12 +208,13 @@ export function registerTools(server, session) {
         readWrite: z.enum(READ_WRITE).optional(),
         durability: z.object({ critical: z.array(z.string()).optional(), lossy: z.array(z.string()).optional() }).optional(),
         availability: z.enum(Object.keys(AVAILABILITY)).optional(),
-        cost: z.string().optional(),
+        custom: z.array(z.object({ id: z.string().optional(), title: z.string(), ask: z.string(), why: z.string().optional(), options: z.array(z.string()).optional(), answer: z.string().optional(), status: z.enum(ASSUMPTION_STATUS).optional() })).optional(),
         storage: z.object({ retention: z.enum(Object.keys(RETENTION_MONTHS)).optional(), recordsPerUser: z.number().optional(), files: z.enum(Object.keys(FILES)).optional(), fileMBPerUser: z.number().optional() }).optional(),
         security: z.array(Decided).optional(),
       })
       .optional(),
     assumptions: z.array(Decided).optional(),
+    appDecisions: z.array(z.object({ id: z.string().optional(), title: z.string(), choice: z.string(), why: z.string().optional(), stage: z.enum(STAGES).optional(), status: z.enum(ASSUMPTION_STATUS).optional(), note: z.string().optional() })).optional(),
     constraints: z.array(Item).optional(),
     outOfScope: z.array(Item).optional(),
     questions: z.array(Item.extend({ why: z.string().optional(), options: z.array(z.string()).optional(), answer: z.string().optional(), stage: z.enum(STAGES).optional() })).optional(),
@@ -239,8 +240,20 @@ export function registerTools(server, session) {
           style: z.enum(DIAGRAM_STYLES).optional(),
           title: z.string().optional(),
           lanes: z.array(z.string()).optional(),
-          nodes: z.array(z.object({ id: z.string(), label: z.string(), type: z.enum(NODE_TYPES).optional(), desc: z.string().optional(), lane: z.string().optional() })),
+          nodes: z.array(
+            z.object({
+              id: z.string(),
+              label: z.string(),
+              type: z.enum(NODE_TYPES).optional(),
+              tech: z.string().optional(),
+              desc: z.string().optional(),
+              lane: z.string().optional(),
+              group: z.string().optional(),
+              usedBy: z.union([z.string(), z.array(z.string())]).optional(),
+            }),
+          ),
           edges: z.array(z.object({ from: z.string(), to: z.string(), label: z.string().optional(), reply: z.boolean().optional() })),
+          groups: z.array(z.object({ id: z.string(), label: z.string(), kind: z.enum(GROUP_KINDS).optional(), tech: z.string().optional(), parent: z.string().optional(), desc: z.string().optional() })).optional(),
           actor: z.string().optional(),
           covers: z.array(z.string()).optional(),
         }),
@@ -256,16 +269,18 @@ export function registerTools(server, session) {
 
   server.tool(
     'codeflow_discovery',
-    'The Discovery view: the system design settled with the user before any flow, in stages they approve one at a time (requirements → api → data → design; screens only when the user asks). Read codeflow_guide("discovery") first: it has the shape. op read: the discovery, each stage\'s state and what the current one still needs. write: draft or change stages (send only the parts you change; keeps the user\'s answers and decisions; a stage can\'t be changed before the one before it is approved). answer: record an answer the user gave in chat (questionId, answer). assume: record the user\'s decision on an assumption or security line (assumptionId, status, note?). nfr: record a non-functional answer the user gave in chat (key, value). approve: only when the user approves a stage in chat (stage; default the current one). reopen: when the user asks to rework an approved stage. screens: only when the user asks for screens, with order (ask them: backend first with the screens alongside, or the screens first) and drafters if they chose. screen_agents: one prompt per screen for sub-agents on the model tier the user chose (drafters: low = Haiku drafts, Sonnet reviews; medium = Sonnet drafts, Opus reviews; self), plus the reviewer\'s; without drafters it returns the question to ask. screen: save one screen ({ id, mockup… }) without touching the others. reveal: bring the Discovery view to the front.',
+    'The Discovery view: the system design settled with the user before any flow, in stages they approve one at a time (requirements → api → data → design; screens only when the user asks). Read codeflow_guide("discovery") first: it has the shape. op read: the discovery, each stage\'s state and what the current one still needs. write: draft or change stages (send only the parts you change; partial: true sends a piece of a stage so its cards appear one by one: lists merge by id and open questions you leave out stay; drafting: the stage you start drafting, or done when finished, and the board shows placeholders meanwhile; keeps the user\'s answers and decisions; a stage can\'t be changed before the one before it is approved). answer: record an answer the user gave in chat (questionId, answer; it joins the decision log by itself; an empty answer clears it). assume: record the user\'s decision on an assumption, one of your appDecisions, a security line or custom non-functional tile (assumptionId, status, note?). nfr: record a non-functional answer the user gave in chat (key, value; the id of a custom tile as key). write nfr.custom adds project-specific non-functional tiles at any stage. approve: only when the user approves a stage in chat (stage; default the current one). reopen: when the user asks to rework an approved stage. drafting: mark the start of drafting a stage (drafting: the stage) or its end (drafting: done) without writing. screens: only when the user asks for screens, with order (ask them: backend first with the screens alongside, or the screens first) and drafters if they chose. screen_agents: one prompt per screen for sub-agents on the model tier the user chose (drafters: low = Haiku drafts, Sonnet reviews; medium = Sonnet drafts, Opus reviews; self), plus the reviewer\'s; without drafters it returns the question to ask. screen: save one screen ({ id, mockup… }) without touching the others. reveal: bring the Discovery view to the front.',
     {
-      op: z.enum(['read', 'write', 'answer', 'assume', 'nfr', 'approve', 'reopen', 'screens', 'screen_agents', 'screen', 'reveal']),
+      op: z.enum(['read', 'write', 'answer', 'assume', 'nfr', 'approve', 'reopen', 'screens', 'screen_agents', 'screen', 'drafting', 'reveal']),
       discovery: z.record(z.any()).optional(),
+      partial: z.boolean().optional().describe('write: this is one piece of a stage; lists merge by id (nothing sent before is replaced or withdrawn) and drafting continues'),
+      drafting: z.enum([...DRAFTING_STAGES, 'done']).optional().describe('write / drafting: the stage you start drafting (the board shows placeholders until you finish), or done when its last piece is written'),
       questionId: z.string().optional(),
-      answer: z.string().optional(),
+      answer: z.string().optional().describe('answer: the user\'s answer; an empty string clears it (and its decision)'),
       assumptionId: z.string().optional(),
       status: z.enum(ASSUMPTION_STATUS).optional(),
       note: z.string().optional(),
-      key: z.enum(NFR_KEYS).optional().describe('nfr: which answer'),
+      key: z.string().optional().describe('nfr: which answer (a built-in key, or the id of a custom tile)'),
       value: z.any().optional().describe('nfr: the answer, as in the guide'),
       stage: z.enum(STAGES).optional().describe('approve / reopen'),
       order: z.enum(SCREEN_ORDERS).optional().describe('screens: the order the user chose (backend-first or screens-first)'),
@@ -273,13 +288,13 @@ export function registerTools(server, session) {
       screens: z.array(z.string()).optional().describe('screen_agents: screen ids to redraft'),
       screen: z.record(z.any()).optional().describe('screen: one screen to save ({ id, mockup, … })'),
     },
-    run(({ op, discovery, questionId, answer, assumptionId, status, note, key, value, stage, order, drafters, screens, screen }) => {
+    run(({ op, discovery, partial, drafting, questionId, answer, assumptionId, status, note, key, value, stage, order, drafters, screens, screen }) => {
       if (op === 'read') return readDiscovery(ctx())
       if (op === 'write') {
         if (!discovery) throw new Error('write needs discovery')
         const parsed = Discovery.safeParse(discovery)
         if (!parsed.success) throw new Error(`Invalid discovery: ${parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}`)
-        return writeDiscovery(ctx(), parsed.data)
+        return writeDiscovery(ctx(), parsed.data, { partial, drafting })
       }
       if (op === 'answer') return answerDiscovery(ctx(), { questionId, answer })
       if (op === 'assume') return decideDiscoveryAssumption(ctx(), { assumptionId, status, note })
@@ -289,6 +304,7 @@ export function registerTools(server, session) {
         if (!stage) throw new Error('reopen needs stage')
         return reopenDiscovery(ctx(), { stage })
       }
+      if (op === 'drafting') return markDrafting(ctx(), { stage: drafting })
       if (op === 'screens') return startScreens(ctx(), { order, drafters })
       if (op === 'screen_agents') return planScreenAgents(ctx(), { drafters, screens })
       if (op === 'screen') {

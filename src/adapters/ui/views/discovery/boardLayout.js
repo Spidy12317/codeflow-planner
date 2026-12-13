@@ -1,6 +1,6 @@
-import { layoutDiagram, layoutEntities, layoutSequence, layoutSwimlane } from './diagramLayout.js'
-import { DIAGRAM_KINDS, DIAGRAM_LABEL, PRIORITIES, diagramTitle } from '../../../../domain/discovery/model.js'
-import { NFR_KEYS } from '../../../../domain/discovery/nfr.js'
+import { layoutArchitecture, layoutDiagram, layoutEntities, layoutSequence, layoutSwimlane, refitGroups, sides } from './diagramLayout.js'
+import { DIAGRAM_KINDS, DIAGRAM_LABEL, PRIORITIES, actorOf, diagramTitle } from '../../../../domain/discovery/model.js'
+import { NFR_KEYS, nfrFilled, openNfr } from '../../../../domain/discovery/nfr.js'
 import { GATE, STAGES, STAGE_LABEL, stageStates } from '../../../../domain/discovery/stages.js'
 
 // The discovery as one whiteboard, read left to right: a column per system-design stage, each
@@ -29,7 +29,7 @@ const GUT = 14 // between notes
 const STAGE_H = 76 // stage header
 const STAGE_GAP = 140 // between stages
 
-const W = { goal: 520, list: 300, question: 300, assumptions: 520, reqs: 600, nfrs: 600, estimates: 614, apis: 660, decisions: 600, risks: 600, screen: 520 }
+const W = { goal: 520, list: 300, question: 300, assumptions: 520, reqs: 600, nfrs: 600, estimates: 614, appdecisions: 600, apis: 660, decisions: 600, risks: 600, screen: 520 }
 
 // Rough text height for a note before it is measured.
 function textHeight(text = '', width, px = 13, lh = 19) {
@@ -44,9 +44,10 @@ const estimate = {
   question: (q) => (q.answer?.trim() ? 60 + textHeight(q.text, W.question, 14, 20) + textHeight(q.answer, W.question, 12.5, 18) : 120) + textHeight(q.text, W.question, 14, 20) + (q.why ? textHeight(q.why, W.question, 12, 17) : 0) + (q.options?.length || 0) * 30,
   assumptions: ({ items }) => 40 + new Set(items.map((a) => a.status)).size * 30 + items.reduce((n, a) => n + 14 + textHeight(a.text, W.assumptions - 110) + (a.status === 'rejected' ? 40 : 0), 0),
   reqs: ({ items }) => 70 + PRIORITIES.filter((p) => items.some((r) => r.priority === p)).length * 30 + items.reduce((n, r) => n + 12 + textHeight(r.text, W.reqs - 230), 0),
-  nfrs: () => 24 + NFR_KEYS.length * 46,
+  nfrs: ({ custom = 0 }) => 24 + (8 + custom) * 46 + custom * 24,
   estimates: () => 230,
   apis: ({ items }) => 30 + items.length * 64,
+  appdecisions: ({ items }) => 70 + new Set(items.map((x) => x.stage)).size * 30 + items.reduce((n, x) => n + 34 + textHeight(`${x.title} → ${x.choice}`, W.appdecisions - 140) + (x.why ? textHeight(x.why, W.appdecisions - 80, 12, 17) : 0), 0),
   decisions: ({ items }) => 30 + items.reduce((n, x) => n + 70 + textHeight(x.why, W.decisions) + (x.options?.length ? 30 : 0), 0),
   risks: ({ items }) => 30 + items.reduce((n, x) => n + 60 + textHeight(`${x.failure} ${x.mitigation}`, W.risks), 0),
   screen: (s) => 130 + textHeight(s.purpose, W.screen) + (s.mockup ? 310 : s.elements.length * 24) + (s.calls.length ? 30 : 0),
@@ -90,8 +91,12 @@ const WAITING = {
   screens: 'Claude drafts the screens here once you approve the API.',
 }
 
-export function layoutBoard(discovery, sizes = {}, positions = {}) {
+// drafting: the stage Claude is drafting right now (or null). Its sections that aren't written
+// yet show as "drafting…" placeholders (same frame ids as the real ones), which the real cards
+// replace as they arrive.
+export function layoutBoard(discovery, sizes = {}, positions = {}, drafting = null) {
   const states = stageStates(discovery)
+  const pending = (stage) => drafting === stage && states[stage] !== 'locked' && states[stage] !== 'off'
   const h = (id, kind, item) => sizes[id] ?? estimate[kind](item)
   const frames = []
   const items = [] // { id, frame, type, pos, width, data }
@@ -122,8 +127,10 @@ export function layoutBoard(discovery, sizes = {}, positions = {}) {
 
   // A diagram's boxes and arrows in a frame. Boxes can be dragged inside their frame
   // (positions['<key>:<box>']); arrows touching a moved box fall back from dagre's route to a
-  // plain curve between the boxes. A moved box keeps its place across updates unless it now
-  // sits on another box; then it goes to the nearest free spot. The frame grows to hold it.
+  // plain curve between the boxes (architecture: a right-angled arrow between the facing
+  // sides). A moved box keeps its place across updates unless it now sits on another box; then
+  // it goes to the nearest free spot. Groups wrap their moved members again, and the frame
+  // grows to hold it all.
   const diagramFrame = (id, title, key, laid, extra = {}) => {
     const at = { x: PAD, y: HEAD + 8 }
     const moved = new Set()
@@ -136,72 +143,109 @@ export function layoutBoard(discovery, sizes = {}, positions = {}) {
       const others = boxes.filter((o) => o !== it).map((o) => rectOf(o.pos, o.width, hOf(o)))
       it.pos = nearestFree(positions[it.id], it.width, hOf(it), others, { minX: PAD, minY: HEAD + 8 })
     }
+    const groups = placed.filter((it) => it.type === 'dgroup')
+    if (moved.size && groups.length) refitGroups(placed, moved)
     items.push(...placed)
-    const right = Math.max(at.x + laid.width, ...boxes.map((b) => b.pos.x + b.width))
-    const bottom = Math.max(at.y + laid.height, ...boxes.map((b) => b.pos.y + hOf(b)))
+    const right = Math.max(at.x + laid.width, ...[...boxes, ...groups].map((b) => b.pos.x + b.width))
+    const bottom = Math.max(at.y + laid.height, ...[...boxes, ...groups].map((b) => b.pos.y + hOf(b)))
+    const rect = new Map(boxes.map((b) => [b.key, { x: b.pos.x, y: b.pos.y, w: b.width, h: hOf(b) }]))
     // zIndex: edges draw below nodes, so lift them over their frame's fill.
-    for (const e of laid.edges) {
+    for (const { sides: facing, ...e } of laid.edges) {
       const routed = e.type === 'routed' && !moved.has(e.source) && !moved.has(e.target)
+      const fallback = facing ? (({ sourceHandle, targetHandle }) => ({ type: 'step', sourceHandle, targetHandle, data: undefined }))(sides(rect.get(e.source), rect.get(e.target))) : { type: 'curve', data: undefined }
       edges.push({
         ...e,
         id: `${key}:${e.id}`,
         source: `${key}:${e.source}`,
         target: `${key}:${e.target}`,
         zIndex: 2,
-        ...(e.type === 'routed' && (routed ? { data: { ...e.data, frame: id, offset: at } } : { type: 'curve', data: undefined })),
+        ...(e.type === 'routed' && (routed ? { data: { ...e.data, frame: id, offset: at } } : fallback)),
       })
     }
     return add({ ...frame(id, title, { tone: 'diagram', ...extra }, right - PAD, bottom), diagram: extra.diagram })
   }
+  // The questions that concern a stage, in its column; only a stage that has questions (or is
+  // being drafted) gets the card. Open ones first; answered ones are compact rows after them.
+  const questionsFrame = (stage) => {
+    const list = discovery.questions.filter((q) => (q.stage || 'requirements') === stage).sort((a, b) => !!a.answer?.trim() - !!b.answer?.trim())
+    const id = stage === 'requirements' ? 'f-questions' : `f-questions-${stage}`
+    if (!list.length) return pending(stage) ? placeholder(id, 'Questions for you', 'the questions', W.question) : undefined
+    const openQ = list.filter((q) => !q.answer?.trim()).length
+    noteFrame({ id, title: 'Questions for you', tone: 'questions', list, kind: 'question', prefix: 'q', cols: 2, width: W.question, type: 'question', sub: openQ ? `${openQ} open` : 'all answered', subOk: !openQ })
+  }
+  const placeholder = (id, title, what, inner) => add(frame(id, title, { tone: 'drafting', empty: `Drafting ${what}…` }, inner, HEAD + 54))
   const waiting = (stage) =>
     add(frame(`f-wait-${stage}`, STAGE_LABEL[stage], { tone: 'wait', empty: states[stage] === 'off' ? 'HTML mockups of the screens, when you ask for them.' : states[stage] === 'locked' ? WAITING[stage] : DRAFTING[stage], action: states[stage] === 'off' ? 'screens' : null }, 420, HEAD + (states[stage] === 'off' ? 300 : 60)))
 
   // ── Requirements: the problem and what's open about it, then the features and NFR tiles
   startColumn('requirements')
-  cardFrame('f-goal', discovery.title || 'Problem statement', 'goal', 'goal', W.goal, { goal: discovery.goal })
-  listFrame('f-actors', 'Actors', 'actors', discovery.actors, { empty: 'Who uses it' })
-  const openQ = discovery.questions.filter((q) => !q.answer?.trim()).length
+  const dr = pending('requirements')
+  if (dr && !discovery.goal?.trim()) placeholder('f-goal', discovery.title || 'Problem statement', 'the problem statement', W.goal)
+  else cardFrame('f-goal', discovery.title || 'Problem statement', 'goal', 'goal', W.goal, { goal: discovery.goal })
+  if (dr && !discovery.actors.length) placeholder('f-actors', 'Actors', 'the actors', W.list)
+  else listFrame('f-actors', 'Actors', 'actors', discovery.actors, { empty: 'Who uses it' })
   const openA = discovery.assumptions.filter((a) => a.status === 'open').length
-  // Open questions first; answered ones are compact rows after them.
-  const questions = [...discovery.questions].sort((a, b) => !!a.answer?.trim() - !!b.answer?.trim())
-  noteFrame({ id: 'f-questions', title: 'Questions for you', tone: 'questions', list: questions, kind: 'question', prefix: 'q', cols: 2, width: W.question, type: 'question', sub: openQ ? `${openQ} open` : discovery.questions.length ? 'all answered' : null, subOk: !openQ, empty: 'No questions' })
-  cardFrame('f-assumptions', 'Assumptions', 'assumptions', 'assumptions', W.assumptions, { items: discovery.assumptions }, { count: discovery.assumptions.length, sub: openA ? `${openA} to confirm` : discovery.assumptions.length ? 'all decided' : null, subOk: !openA, empty: !discovery.assumptions.length && 'No assumptions' })
-  listFrame('f-constraints', 'Constraints', 'constraints', discovery.constraints, { adder: 'constraints' })
-  listFrame('f-outOfScope', 'Out of scope', 'scope', discovery.outOfScope, { adder: 'outOfScope' })
+  questionsFrame('requirements')
+  if (dr && !discovery.assumptions.length) placeholder('f-assumptions', 'Assumptions', 'the assumptions', W.assumptions)
+  else cardFrame('f-assumptions', 'Assumptions', 'assumptions', 'assumptions', W.assumptions, { items: discovery.assumptions }, { count: discovery.assumptions.length, sub: openA ? `${openA} to confirm` : discovery.assumptions.length ? 'all decided' : null, subOk: !openA, empty: !discovery.assumptions.length && 'No assumptions' })
+  if (dr && !discovery.constraints.length) placeholder('f-constraints', 'Constraints', 'the constraints', W.list)
+  else listFrame('f-constraints', 'Constraints', 'constraints', discovery.constraints, { adder: 'constraints' })
+  if (dr && !discovery.outOfScope.length) placeholder('f-outOfScope', 'Out of scope', 'what is out of scope', W.list)
+  else listFrame('f-outOfScope', 'Out of scope', 'scope', discovery.outOfScope, { adder: 'outOfScope' })
 
   startColumn('requirements')
   const features = discovery.requirements
   const must = features.filter((r) => r.priority === 'must').length
-  cardFrame('f-requirements', 'Functional requirements', 'requirements', 'reqs', W.reqs, { items: features }, { count: features.length, sub: must ? `${must} must` : null, subOk: true })
-  const openTiles = NFR_KEYS.filter((k) => (k === 'security' ? !discovery.nfr.security.length || discovery.nfr.security.some((s) => s.status === 'open') : !discovery.nfr.confirmed.includes(k))).length
-  cardFrame('f-nfr', 'Non-functional requirements', 'nfr', 'nfrs', W.nfrs, {}, { sub: openTiles ? `${openTiles} to answer` : 'all answered', subOk: !openTiles })
+  if (dr && !features.length) placeholder('f-requirements', 'Functional requirements', 'the requirements', W.reqs)
+  else cardFrame('f-requirements', 'Functional requirements', 'requirements', 'reqs', W.reqs, { items: features }, { count: features.length, sub: must ? `${must} must` : null, subOk: true })
+  // The application decision log: what the app does, from every stage.
+  const log = discovery.appDecisions
+  const openD = log.filter((x) => x.status === 'open').length
+  if (dr && !log.length) placeholder('f-appdecisions', 'Decisions', 'the decisions', W.appdecisions)
+  else cardFrame('f-appdecisions', 'Decisions', 'appdecisions', 'appdecisions', W.appdecisions, { items: log }, { count: log.length, sub: openD ? `what the app does · ${openD} to confirm` : 'what the app does', subOk: !openD })
+  const openTiles = openNfr(discovery).length
+  if (dr && !NFR_KEYS.some((k) => nfrFilled(discovery, k)) && !discovery.nfr.custom.length) placeholder('f-nfr', 'Non-functional requirements', 'the non-functional tiles', W.nfrs)
+  else cardFrame('f-nfr', 'Non-functional requirements', 'nfr', 'nfrs', W.nfrs, { custom: discovery.nfr.custom.length }, { sub: openTiles ? `${openTiles} to answer` : 'all answered', subOk: !openTiles })
   cardFrame('f-estimates', 'Estimates', 'estimates', 'estimates', W.estimates, {})
 
   // ── API
   startColumn('api')
-  if (hasContent.api(discovery)) cardFrame('f-api', 'Endpoints', 'api', 'apis', W.apis, { items: discovery.apis }, { count: discovery.apis.length })
+  questionsFrame('api')
+  if (hasContent.api(discovery)) {
+    cardFrame('f-api', 'Endpoints', 'api', 'apis', W.apis, { items: discovery.apis }, { count: discovery.apis.length })
+    if (pending('api')) placeholder('f-api-more', 'More endpoints', 'more endpoints', W.apis)
+  } else if (pending('api')) placeholder('f-api', 'Endpoints', 'the endpoints', W.apis)
   else waiting('api')
 
   // ── Data model: entities as an ER diagram
   startColumn('data')
-  if (hasContent.data(discovery)) diagramFrame('f-entities', 'Entities', 'er', layoutEntities(discovery.entities, discovery.relations), { count: discovery.entities.length })
+  questionsFrame('data')
+  if (hasContent.data(discovery)) {
+    diagramFrame('f-entities', 'Entities', 'er', layoutEntities(discovery.entities, discovery.relations), { count: discovery.entities.length })
+    if (pending('data')) placeholder('f-entities-more', 'More entities', 'more entities and relations', 520)
+  } else if (pending('data')) placeholder('f-entities', 'Entities', 'the entities', 520)
   else waiting('data')
 
   // ── High-level design: decisions and risks, then each diagram at full size
   startColumn('design')
-  if (hasContent.design(discovery)) {
+  questionsFrame('design')
+  const dd = pending('design')
+  if (hasContent.design(discovery) || dd) {
     if (discovery.decisions.length) cardFrame('f-decisions', 'Decisions', 'decisions', 'decisions', W.decisions, { items: discovery.decisions }, { count: discovery.decisions.length })
+    else if (dd) placeholder('f-decisions', 'Decisions', 'the decisions', W.decisions)
     if (discovery.risks.length) cardFrame('f-risks', 'Risks', 'risks', 'risks', W.risks, { items: discovery.risks }, { count: discovery.risks.length })
+    else if (dd) placeholder('f-risks', 'Risks', 'the risks', W.risks)
     // By kind; journeys grouped by their actor.
     const diagrams = [...discovery.diagrams].sort((a, b) => DIAGRAM_KINDS.indexOf(a.kind) - DIAGRAM_KINDS.indexOf(b.kind) || (a.kind === 'journey' ? diagramTitle(discovery, a).localeCompare(diagramTitle(discovery, b)) : 0))
     // The diagrams sit next to the decisions and risks, a row per kind (architecture, then the
     // system flows, then the journeys…), each row wrapping at ROW_W.
-    if (column.length && diagrams.length) startColumn('design')
+    if (column.length && (diagrams.length || dd)) startColumn('design')
     const diagramColumn = column
+    if (dd && !diagrams.some((d) => d.kind === 'architecture')) placeholder('f-ph-architecture', 'Architecture', 'the architecture', 720)
     for (const kind of DIAGRAM_KINDS) {
       column = [] // diagramFrame adds to the current column: collect this kind's frames
       for (const d of diagrams.filter((x) => x.kind === kind)) {
-        const laid = d.style === 'swimlane' ? layoutSwimlane(d) : d.style === 'sequence' ? layoutSequence(d) : flowItems(d)
+        const laid = d.style === 'swimlane' ? layoutSwimlane(d) : d.style === 'sequence' ? layoutSequence(d) : d.kind === 'architecture' ? layoutArchitecture(d, (u) => actorOf(discovery, u)?.name || u) : flowItems(d)
         const label = `${DIAGRAM_LABEL[d.kind] || 'Diagram'}${d.style !== 'flow' ? ` (${d.style})` : ''}`
         const name = diagramTitle(discovery, d)
         diagramFrame(`f-d-${d.id}`, name ? `${label} · ${name}` : label, d.id, laid, { diagram: d.id })
@@ -209,10 +253,12 @@ export function layoutBoard(discovery, sizes = {}, positions = {}) {
       diagramColumn.push(...wrapRows(column))
     }
     column = diagramColumn
+    if (dd) placeholder('f-ph-diagrams', 'More diagrams', 'the system flows and user journeys', 720)
   } else waiting('design')
 
   // ── Screens
   startColumn('screens')
+  questionsFrame('screens')
   if (hasContent.screens(discovery)) noteFrame({ id: 'f-screens', title: 'Screens', tone: 'screens', list: discovery.screens, kind: 'screen', prefix: 'sc', cols: 2, width: W.screen, type: 'screen' })
   else waiting('screens')
 
@@ -285,7 +331,7 @@ export function layoutBoard(discovery, sizes = {}, positions = {}) {
         draggable: !!it.draggable,
         ...(it.draggable && { extent: 'parent' }),
         selectable: false,
-        zIndex: it.type === 'band' ? 0 : 1,
+        zIndex: it.type === 'band' || it.type === 'dgroup' ? 0 : it.type === 'dglabel' ? 3 : 1,
       }
     }),
   ]
@@ -348,17 +394,5 @@ function flowItems(d) {
   }
 }
 
-// Ids of the frames each side bar section flies to.
-export const SECTION_FRAME = {
-  goal: 'f-goal',
-  actors: 'f-actors',
-  questions: 'f-questions',
-  assumptions: 'f-assumptions',
-  requirements: 'f-requirements',
-  nfr: 'f-nfr',
-  constraints: 'f-constraints',
-  outOfScope: 'f-outOfScope',
-}
-
 // Notes whose height is measured (diagram boxes and frames have fixed sizes).
-export const MEASURED = new Set(['goal', 'list', 'question', 'assumptions', 'reqs', 'nfrs', 'estimates', 'apis', 'decisions', 'risks', 'screen'])
+export const MEASURED = new Set(['goal', 'list', 'question', 'assumptions', 'reqs', 'nfrs', 'estimates', 'apis', 'appdecisions', 'decisions', 'risks', 'screen'])

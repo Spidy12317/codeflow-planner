@@ -6,8 +6,9 @@ import { useLink } from '../../agent.js'
 import { FIELD, useActions, useDiscovery, useHighlight } from './context.js'
 import { Correction } from './correction.jsx'
 import { IMPACTS } from '../../../../domain/discovery/model.js'
-import { AVAILABILITY, COST_OPTIONS, FILES, LATENCY_OPTIONS, NFR_ASK, NFR_KEYS, NFR_TITLE, READ_WRITE, RETENTION_MONTHS, SCALE_FIELDS, bytes, count, estimates, nfrFilled, pct, rate } from '../../../../domain/discovery/nfr.js'
-import { SCREEN_DRAFTERS, STAGE_LABEL } from '../../../../domain/discovery/stages.js'
+import { uid } from '../../../../domain/plan/model.js'
+import { AVAILABILITY, FILES, LATENCY_OPTIONS, NFR_ASK, NFR_KEYS, NFR_TITLE, READ_WRITE, RETENTION_MONTHS, SCALE_FIELDS, bytes, count, estimates, nfrFilled, nfrTitle, pct, rate } from '../../../../domain/discovery/nfr.js'
+import { SCREEN_DRAFTERS, STAGES, STAGE_LABEL } from '../../../../domain/discovery/stages.js'
 
 // The notes of the system-design stages: the stage headers, the non-functional tiles and
 // estimates (Requirements), endpoints (API), entities (Data model), decisions and risks
@@ -142,13 +143,6 @@ function NfrBody({ k, d }) {
   }
   if (k === 'readWrite') return <Chips options={READ_WRITE} value={n.readWrite} onPick={(o) => nfr('readWrite', o)} />
   if (k === 'availability') return <Chips options={Object.keys(AVAILABILITY)} value={n.availability} desc={(o) => AVAILABILITY[o]} onPick={(o) => nfr('availability', o)} />
-  if (k === 'cost')
-    return (
-      <>
-        <Chips options={COST_OPTIONS} value={n.cost} onPick={(o) => nfr('cost', o)} />
-        {n.cost && !COST_OPTIONS.includes(n.cost) && <div className="bnfr-value">{n.cost}</div>}
-      </>
-    )
   if (k === 'durability')
     return (
       <>
@@ -208,7 +202,7 @@ function NfrBody({ k, d }) {
 // suggestion (or nothing yet). Single-choice questions show their options right on the row;
 // the others show their answer in a line and open to edit (one at a time). ✓ on a row confirms
 // Claude's suggestion as it is.
-const INLINE = new Set(['readWrite', 'availability', 'cost'])
+const INLINE = new Set(['readWrite', 'availability'])
 
 const shortText = (t) => (t.length > 22 ? `${t.slice(0, 21)}…` : t)
 
@@ -245,6 +239,46 @@ function nfrSummary(k, d) {
     return [`${by('confirmed')} of ${n.security.length} confirmed`, by('rejected') && `${by('rejected')} rejected`, by('open') && `${by('open')} to decide`].filter(Boolean).join(' · ')
   }
   return n[k] || null
+}
+
+// A tile Claude added for this project: its question, why it matters, and the answer as
+// option chips (or a text field). ✓ confirms Claude's suggested answer; ✕ marks it not relevant.
+function CustomNfrRow({ c }) {
+  const { nfr, confirm, decide } = useActions()
+  const [text, setText] = useState(c.answer || '')
+  useEffect(() => setText(c.answer || ''), [c.answer])
+  const done = c.status === 'confirmed'
+  const rejected = c.status === 'rejected'
+  const save = () => text.trim() && text.trim() !== (c.answer || '') && nfr(c.id, text.trim())
+  return (
+    <div className={`bnfr-row bnfr-custom ${rejected ? 'rejected' : done ? 'done' : 'todo'}`}>
+      <div className="bnfr-line">
+        <span className="bnfr-mark" {...tip(rejected ? 'Not relevant' : done ? 'Answered' : c.answer ? 'Suggested: confirm it or change it' : 'Not answered yet', { side: 'top' })}>{rejected ? '–' : done ? '✓' : '○'}</span>
+        <span className="bnfr-name" {...tip(c.title, { desc: c.ask, side: 'top' })}>{c.title}</span>
+        <div className="bnfr-inline">
+          {rejected ? (
+            <span className="bnfr-none">Not relevant</span>
+          ) : c.options?.length ? (
+            <>
+              <Chips options={c.options} value={c.answer} onPick={(o) => nfr(c.id, o)} />
+              {c.answer && !c.options.includes(c.answer) && <div className="bnfr-value">{c.answer}</div>}
+            </>
+          ) : (
+            <input className={`bnote-input bnfr-text ${FIELD}`} value={text} placeholder="Your answer…" aria-label={c.title} onChange={(e) => setText(e.target.value)} onBlur={save} onKeyDown={(e) => e.key === 'Enter' && save()} />
+          )}
+        </div>
+        {!rejected && !done && c.answer && (
+          <button className={`bas-btn ok ${FIELD}`} aria-label={`Confirm ${c.title}`} onClick={() => confirm(c.id, true)} {...tip('Looks right', { desc: 'Confirm the suggestion as it is', side: 'top' })}>
+            ✓
+          </button>
+        )}
+        <button className={`bas-btn no ${FIELD} ${rejected ? 'on' : ''}`} aria-label={rejected ? `Reopen ${c.title}` : `Not relevant: ${c.title}`} onClick={() => decide(c.id, { status: rejected ? 'open' : 'rejected' })} {...tip(rejected ? 'Bring it back' : 'Not relevant', { desc: rejected ? undefined : 'Dismiss this question', side: 'top' })}>
+          ✕
+        </button>
+      </div>
+      <div className="bnfr-why">{[c.ask, c.why].filter(Boolean).join(' · ')}</div>
+    </div>
+  )
 }
 
 export const NfrListNode = memo(function NfrListNode() {
@@ -299,6 +333,9 @@ export const NfrListNode = memo(function NfrListNode() {
           </div>
         )
       })}
+      {d.nfr.custom.map((c) => (
+        <CustomNfrRow key={c.id} c={c} />
+      ))}
     </div>
   )
 })
@@ -400,7 +437,7 @@ export const DecisionsNode = memo(function DecisionsNode({ data: { items } }) {
   const { setItem, remove } = useActions()
   const { discovery } = useDiscovery()
   const hl = useHighlight()
-  const name = (k) => discovery.requirements.find((r) => r.id === k)?.text || NFR_TITLE[k] || k
+  const name = (k) => discovery.requirements.find((r) => r.id === k)?.text || nfrTitle(discovery, k)
   return (
     <div className="bnote bdecisions">
       {items.map((x) => {
@@ -450,6 +487,69 @@ export const RisksNode = memo(function RisksNode({ data: { items } }) {
           <div className="brisk-line"><b>Then</b> {x.mitigation}</div>
         </div>
       ))}
+    </div>
+  )
+})
+
+// The application decision log: what the app does or is capable of, from every stage, grouped
+// by the stage each concerns. Answered questions are in it by themselves (confirmed); Claude's
+// own defaults are open until you confirm (✓) or reject (✕) them; you can add your own.
+const SOURCE_TAG = { question: ['from question', 'Settled by your answer to a question'], claude: ['Claude', 'A default Claude chose: confirm or reject it'], user: ['you', 'Added by you'] }
+export const AppDecisionsNode = memo(function AppDecisionsNode({ data: { items } }) {
+  const { decide, remove, add } = useActions()
+  const [text, setText] = useState('')
+  const submit = () => {
+    if (!text.trim()) return
+    add('appDecisions', { id: uid('z'), title: text.trim(), choice: '', stage: 'requirements', source: 'user', status: 'confirmed' })
+    setText('')
+  }
+  return (
+    <div className="bnote bdl-card">
+      {STAGES.map((stage) => {
+        const list = items.filter((x) => x.stage === stage)
+        if (!list.length) return null
+        return (
+          <section key={stage} className="breq-group">
+            <div className="breq-head">
+              {STAGE_LABEL[stage]}
+              <span>{list.length}</span>
+            </div>
+            {list.map((x) => {
+              const [tag, why] = SOURCE_TAG[x.source] || SOURCE_TAG.claude
+              const mine = x.source === 'claude'
+              return (
+                <div key={x.id} className={`bas-row bdl-row as-${x.status}`}>
+                  <div className="breq-row">
+                    <span className="breq-text">
+                      <span className="bdl-title">{x.title}</span>
+                      {x.choice && x.choice !== x.title && (
+                        <>
+                          <span className="bdl-arrow"> → </span>
+                          <b className="bdl-choice">{x.choice}</b>
+                        </>
+                      )}
+                    </span>
+                    <span className={`bnote-chip bdl-src src-${x.source}`} {...tip(tag, { desc: why, side: 'top' })}>{tag}</span>
+                    {mine && (
+                      <>
+                        <button className={`bas-btn ok ${FIELD} ${x.status === 'confirmed' ? 'on' : ''}`} aria-label="Confirm" {...tip(x.status === 'confirmed' ? 'Undo confirm' : 'Confirm', { side: 'top' })} onClick={() => decide(x.id, { status: x.status === 'confirmed' ? 'open' : 'confirmed' })}>✓</button>
+                        <button className={`bas-btn no ${FIELD} ${x.status === 'rejected' ? 'on' : ''}`} aria-label="Reject" {...tip(x.status === 'rejected' ? 'Undo reject' : 'Reject', { side: 'top' })} onClick={() => decide(x.id, { status: x.status === 'rejected' ? 'open' : 'rejected' })}>✕</button>
+                      </>
+                    )}
+                    {x.source !== 'question' && <button className={`ins-x ${FIELD}`} aria-label="Remove decision" onClick={() => remove('appDecisions', x.id)}>×</button>}
+                  </div>
+                  {x.why && <div className="bnote-sub bdl-why">{x.why}</div>}
+                </div>
+              )
+            })}
+          </section>
+        )
+      })}
+      {!items.length && <div className="bnote-sub">Answer a question, or add what the app does or can do.</div>}
+      <div className="blist-add">
+        <input className={`bnote-input ${FIELD}`} value={text} placeholder="Add a decision…" aria-label="Add a decision" onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && submit()} />
+        <button className={`ins-add ${FIELD}`} onClick={submit}>Add</button>
+      </div>
     </div>
   )
 })

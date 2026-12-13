@@ -13,6 +13,8 @@ import { ClassesView } from './views/classes/ClassesView.jsx'
 import { ExecutionView } from './views/execution/ExecutionView.jsx'
 import { DiscoveryView } from './views/discovery/DiscoveryView.jsx'
 import { ChatPanel, ChatToggle } from './Chat.jsx'
+import { normalizeDiscovery } from '../../domain/discovery/model.js'
+import { progressStatus } from '../../domain/discovery/progress.js'
 
 // Workbench shell, laid out like VS Code: activity bar | side bar | editor | inspector,
 // status bar below. The Execution view stays hidden until it is asked for (settings menu,
@@ -189,6 +191,19 @@ export default function App() {
     return out
   }, [palette, chatOpen, setChatOpen, execVisible, plan.setAuto, sideHidden, mode, plan.project, plan.tabs, classes.doc, execDoc, onView, setSideHidden, setMode, setView, refreshClasses, toggleExecution, navigate, setSideW, setInspW, setChatW])
 
+  // What Claude is doing now (drafting, answering the board, implementing), for the status bar.
+  const [clock, setClock] = useState(() => Date.now())
+  const drafting = !!discovery.doc?.drafting
+  useEffect(() => {
+    if (!drafting) return
+    const t = setInterval(() => setClock(Date.now()), 10000)
+    return () => clearInterval(t)
+  }, [drafting])
+  const progress = useMemo(
+    () => progressStatus({ discovery: discovery.doc && normalizeDiscovery(discovery.doc), threads: plan.threads, execution: execDoc, now: Date.now() }),
+    [discovery.doc, plan.threads, execDoc, clock], // eslint-disable-line react-hooks/exhaustive-deps
+  )
+
   const openQuestions = (discovery.doc?.questions || []).filter((q) => !q.answer?.trim()).length
   const items = [
     { view: 'discovery', badge: openQuestions && discovery.doc?.status !== 'approved' ? { n: openQuestions, tone: 'waiting', desc: `${openQuestions} question${openQuestions > 1 ? 's' : ''} for you` } : null },
@@ -238,7 +253,7 @@ export default function App() {
         {!sideHidden && <Resizer edge="left" width={sideW} setWidth={setSideW} {...SIDE} offset={ACTIVITY_W} label="Side bar" />}
         <Resizer edge="right" width={inspW} setWidth={setInspW} {...INSPECTOR} label="Inspector" />
         {!fontsReady || !plan.project ? null : view === 'discovery' ? (
-          <DiscoveryView doc={discovery.doc} save={discovery.save} project={plan.project} setAuto={plan.setAuto} theme={resolved} chatOpen={chatOpen} onOpenChat={() => setChatOpen(true)} threads={plan.threads} onSend={plan.sendMessage} onThreadStatus={plan.setThreadStatus} />
+          <DiscoveryView doc={discovery.doc} save={discovery.save} project={plan.project} setAuto={plan.setAuto} theme={resolved} chatOpen={chatOpen} onOpenChat={() => setChatOpen(true)} threads={plan.threads} hasFlows={Object.values(plan.tabs || {}).some((t) => t.flows?.length > 0)} onSend={plan.sendMessage} onThreadStatus={plan.setThreadStatus} />
         ) : view === 'flows' || view === 'messages' ? (
           <FlowsView plan={plan} theme={resolved} side={view === 'messages' ? 'messages' : 'explorer'} request={requests.flows} findings={findings} onNavigate={navigate} onView={setView} />
         ) : view === 'classes' ? (
@@ -253,6 +268,7 @@ export default function App() {
         saveState={plan.saveState}
         findings={findings}
         waiting={waiting}
+        progress={progress}
         onFindings={() => setView('classes')}
         onMessages={() => setView('messages')}
         onPalette={() => setPalette(true)}
