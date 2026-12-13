@@ -6,9 +6,12 @@
 //   stages: { [stage]: { changed: rev, approved: rev | null } }, rev: counter of changes
 //   screens also carries requested: true once the user asked for screens, and order: which
 //   comes first, chosen by the user then (SCREEN_ORDERS).
-//   drafting: { stage, since } after the user approved a stage on the board (or asked for
-//   screens): Claude is drafting that stage (or 'flows' after the last one). It clears when
-//   Claude writes that stage; the board also stops showing it once Claude replies in chat.
+//   drafting: { stage, since, touched } after the user approved a stage on the board (or asked
+//   for screens), or when Claude marks it: Claude is drafting that stage (or 'flows' after the
+//   last one). A whole-stage write clears it; Claude's partial writes (cards one by one) keep
+//   it and refresh `touched`, and Claude ends it (drafting: "done"). It also lapses by itself
+//   (liveDrafting) when untouched for DRAFTING_TIMEOUT_MS, and the board stops showing it
+//   once Claude replies in chat.
 
 export const STAGES = ['requirements', 'api', 'data', 'design', 'screens']
 export const CORE_STAGES = ['requirements', 'api', 'data', 'design']
@@ -127,10 +130,28 @@ export function reopenStage(d, stage) {
   d.drafting = null
 }
 
-// The user approved a stage on the board: Claude drafts what comes next.
+// Claude is drafting a stage: after the user approved the one before it (on the board), or when
+// Claude says it starts (op drafting, or write with drafting). { stage, since, touched }:
+// `since` is when it started, `touched` its latest sign of life (a write). Placeholder cards
+// show on the stage while it is on.
 export function startDrafting(d, stage, since = new Date().toISOString()) {
-  d.drafting = { stage, since }
+  const keep = d.drafting?.stage === stage ? d.drafting.since : since
+  d.drafting = { stage, since: keep, touched: since }
 }
+
+// Claude stopped without saying so: drafting that hasn't been touched for this long is over.
+export const DRAFTING_TIMEOUT_MS = 5 * 60 * 1000
+
+// The drafting mark if it is still live at `now` (ms), else null. The board and the use cases
+// both read it through this, so a mark Claude never cleared can't hang.
+export function liveDrafting(d, now = Date.now()) {
+  const m = d?.drafting
+  if (!m?.stage) return null
+  const last = Date.parse(m.touched || m.since)
+  return Number.isFinite(last) && now - last < DRAFTING_TIMEOUT_MS ? m : null
+}
+
+export const DRAFTING_STAGES = [...STAGES, 'flows']
 
 export function requestScreens(d, order, drafters) {
   if (!SCREEN_ORDERS.includes(order)) throw new Error(`order must be one of ${SCREEN_ORDERS.join(', ')}: ask the user whether to start the backend first (screens alongside) or the screens first`)

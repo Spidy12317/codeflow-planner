@@ -5,15 +5,18 @@
 //          readWrite: read-heavy | balanced | write-heavy,
 //          durability: { critical: [string], lossy: [string] },   never lost | safe to lose
 //          availability: 99% | 99.9% | 99.95% | 99.99%,
-//          cost: string,
 //          storage: { retention, recordsPerUser, files: none | some | heavy, fileMBPerUser },
 //          security: [{ id, text, status: open | confirmed | rejected, note? }],
+//          custom: [{ id, title, ask, why?, options?: [string], answer?, status: open | confirmed | rejected }],
 //          confirmed: [key] }
+// Custom tiles are added by Claude whenever the project raises a concern the fixed ones don't
+// cover (offline use, data residency…). Like security lines, they are settled once confirmed
+// (the user accepted or changed the answer) or rejected (not relevant).
 // Latency is set per feature: latencyMs on each functional requirement.
 // From the answers come estimates (requests per second; storage once the data model exists),
 // each with its working. Whatever can't be worked out yet is listed as open.
 
-export const NFR_KEYS = ['scale', 'readWrite', 'durability', 'availability', 'latency', 'cost', 'storage', 'security']
+export const NFR_KEYS = ['scale', 'readWrite', 'durability', 'availability', 'latency', 'storage', 'security']
 
 export const NFR_TITLE = {
   scale: 'Users and traffic',
@@ -21,7 +24,6 @@ export const NFR_TITLE = {
   durability: 'Data loss',
   availability: 'Availability',
   latency: 'Latency per feature',
-  cost: 'Cost',
   storage: 'Retention and storage',
   security: 'Security and compliance',
 }
@@ -32,7 +34,6 @@ export const NFR_ASK = {
   durability: 'Which data must never be lost, and which is safe to lose?',
   availability: 'How much downtime is acceptable?',
   latency: 'How fast must each feature respond?',
-  cost: 'What can it cost to run?',
   storage: 'How long is data kept, and how much does each user create?',
   security: 'Who signs in, is any data sensitive, is it regulated?',
 }
@@ -47,11 +48,10 @@ export const READ_WRITE = ['read-heavy', 'balanced', 'write-heavy']
 export const READ_SHARE = { 'read-heavy': 0.9, balanced: 0.5, 'write-heavy': 0.3 }
 export const AVAILABILITY = { '99%': '~7 h down a month', '99.9%': '~43 min down a month', '99.95%': '~22 min down a month', '99.99%': '~4 min down a month' }
 export const LATENCY_OPTIONS = [100, 300, 1000, 3000]
-export const COST_OPTIONS = ['As low as possible', 'Under $100 / month', 'Under $1,000 / month', 'No hard limit']
 export const RETENTION_MONTHS = { '30 days': 1, '1 year': 12, '7 years': 84, forever: Infinity }
 export const FILES = { none: 'No files', some: 'Some files', heavy: 'Media-heavy' }
 
-export const emptyNfr = () => ({ scale: {}, durability: { critical: [], lossy: [] }, storage: {}, security: [], confirmed: [] })
+export const emptyNfr = () => ({ scale: {}, durability: { critical: [], lossy: [] }, storage: {}, security: [], custom: [], confirmed: [] })
 
 export function normalizeNfr(nfr, uid) {
   const n = { ...emptyNfr(), ...(nfr || {}) }
@@ -59,6 +59,22 @@ export function normalizeNfr(nfr, uid) {
   n.storage = { ...(n.storage || {}) }
   n.durability = { critical: n.durability?.critical || [], lossy: n.durability?.lossy || [] }
   n.security = (n.security || []).map((s) => ({ ...s, id: s.id || uid('s'), status: ['open', 'confirmed', 'rejected'].includes(s.status) ? s.status : 'open' }))
+  n.custom = (n.custom || [])
+    .filter((c) => c && (c.title?.trim() || c.ask?.trim()))
+    .map((c) => {
+      const { id, title, ask, why, options, answer, status } = c
+      const opts = (options || []).filter((o) => typeof o === 'string' && o.trim())
+      return {
+        id: id || uid('n'),
+        title: title?.trim() || ask.trim(),
+        ask: ask?.trim() || title.trim(),
+        ...(why?.trim() && { why: why.trim() }),
+        ...(opts.length && { options: opts }),
+        ...(answer?.trim() && { answer: answer.trim() }),
+        status: ['open', 'confirmed', 'rejected'].includes(status) ? status : 'open',
+      }
+    })
+  delete n.cost // no longer a tile; old plans may still carry it
   n.confirmed = [...new Set((n.confirmed || []).filter((k) => NFR_KEYS.includes(k)))]
   return n
 }
@@ -70,6 +86,8 @@ export function nfrFilled(d, key) {
   if (key === 'durability') return !!(n.durability.critical.length || n.durability.lossy.length)
   if (key === 'storage') return !!(n.storage.retention || n.storage.recordsPerUser || n.storage.files)
   if (key === 'security') return n.security.length > 0
+  const c = n.custom.find((x) => x.id === key)
+  if (c) return !!c.answer
   if (key === 'latency') return functional(d).some((r) => r.latencyMs > 0)
   return !!n[key]
 }
@@ -77,9 +95,14 @@ export function nfrFilled(d, key) {
 const functional = (d) => d.requirements.filter((r) => r.kind !== 'non-functional')
 
 // Tiles the user hasn't settled. Security is settled when every line is decided.
+// Custom tiles count until confirmed or rejected; their ids stand in for keys.
 export function openNfr(d) {
-  return NFR_KEYS.filter((k) => (k === 'security' ? !d.nfr.security.length || d.nfr.security.some((s) => s.status === 'open') : !d.nfr.confirmed.includes(k)))
+  const builtIn = NFR_KEYS.filter((k) => (k === 'security' ? !d.nfr.security.length || d.nfr.security.some((s) => s.status === 'open') : !d.nfr.confirmed.includes(k)))
+  return [...builtIn, ...d.nfr.custom.filter((c) => c.status === 'open').map((c) => c.id)]
 }
+
+// A tile's name: a fixed one, or a custom tile by its id.
+export const nfrTitle = (d, key) => NFR_TITLE[key] || d.nfr.custom.find((c) => c.id === key)?.title || key
 
 // ── estimates ──────────────────────────────────────────────────────────────
 

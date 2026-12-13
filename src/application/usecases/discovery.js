@@ -1,7 +1,12 @@
 import { answerNfr, answerQuestion, decideAssumption, discoveryReadiness, mergeDiscovery, normalizeDiscovery, validateDiscovery } from '../../domain/discovery/model.js'
-import { STAGES, STAGE_LABEL, approveStage, coreApproved, holdsImplementation, reopenStage, requestScreens, restage } from '../../domain/discovery/stages.js'
+import { STAGES, STAGE_LABEL, approveStage, coreApproved, holdsImplementation, reopenStage, requestScreens, restage, liveDrafting, startDrafting, DRAFTING_STAGES } from '../../domain/discovery/stages.js'
 
-const load = ({ repo }) => normalizeDiscovery(repo.readDoc('discovery', {}))
+// A drafting mark Claude never cleared lapses here (and on the board) once untouched for a while.
+const load = ({ repo }, now = Date.now()) => {
+  const d = normalizeDiscovery(repo.readDoc('discovery', {}))
+  if (!liveDrafting(d, now)) d.drafting = null
+  return d
+}
 
 const NEXT_STAGE = { requirements: 'api', api: 'data', data: 'design' }
 
@@ -28,7 +33,7 @@ function next(ready, auto) {
   }
   const label = STAGE_LABEL[ready.stage]
   if (ready.missing.length) return `Stage ${label}: fill the gaps (${ready.missing.join(', ')}) with op write, sending only this stage's fields, or ask about them as questions.${reviewNote}`
-  if (ready.open.length || ready.openQuestions.length || ready.openAssumptions.length)
+  if (ready.open.length || ready.openAssumptions.length)
     return `Stage ${label}: ask the user what is still open in one chat message (they can also answer on the board) and record chat answers with op answer / assume / nfr. Do not draft the next stage yet.${reviewNote}`
   const after = NEXT_STAGE[ready.stage]
   return `Stage ${label} is ready. Ask the user to approve it (Approve on its column, or op approve with stage "${ready.stage}" when they approve in chat).${after ? ` Draft ${STAGE_LABEL[after]} only after that.` : ''}${reviewNote}`
@@ -48,6 +53,7 @@ const report = (ctx, discovery) => {
     open: ready.open,
     openQuestions: ready.openQuestions,
     openAssumptions: ready.openAssumptions,
+    openDecisions: ready.openDecisions,
     problems: validateDiscovery(discovery),
     estimates: { requestRate: working(ready.estimates.requestRate), storage: working(ready.estimates.storage) },
     auto,
@@ -77,15 +83,29 @@ export function readDiscovery(ctx) {
   return { discovery, ...report(ctx, discovery) }
 }
 
-// Claude's draft of one or more stages. Keeps the user's answers and decisions.
-export function writeDiscovery(ctx, incoming) {
-  return save(ctx, mergeDiscovery(load(ctx), incoming))
+// Claude's draft of one or more stages. Keeps the user's answers and decisions. partial: one
+// piece of a stage (lists merge by id, an open question left out stays, drafting goes on);
+// drafting: the stage Claude starts drafting, or 'done'.
+export function writeDiscovery(ctx, incoming, { partial = false, drafting, now = Date.now() } = {}) {
+  return save(ctx, mergeDiscovery(load(ctx, now), incoming, { partial, drafting, now }))
+}
+
+// Claude marks the start of drafting a stage (the board shows placeholders for what isn't
+// written yet), or its end (no stage).
+export function markDrafting(ctx, { stage, now = Date.now() } = {}) {
+  const d = load(ctx, now)
+  if (!stage || stage === 'done') d.drafting = null
+  else {
+    if (!DRAFTING_STAGES.includes(stage)) throw new Error(`stage must be one of ${DRAFTING_STAGES.join(', ')}`)
+    startDrafting(d, stage, new Date(now).toISOString())
+  }
+  return save(ctx, d)
 }
 
 // Record answers the user gave in chat.
 export function answerDiscovery(ctx, { questionId, answer }) {
-  if (!answer?.trim()) throw new Error('answer needs text')
-  return change(ctx, (d) => answerQuestion(d, questionId, answer))
+  if (typeof answer !== 'string') throw new Error('answer needs text (an empty string clears the answer)')
+  return change(ctx, (d) => answerQuestion(d, questionId, answer.trim()))
 }
 
 export function decideDiscoveryAssumption(ctx, { assumptionId, status, note }) {

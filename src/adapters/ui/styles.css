@@ -80,6 +80,10 @@
 
   --sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   --mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  /* architecture icon accents, one per kind */
+  --k-client: #0284c7; --k-gateway: #4f46e5; --k-waf: #dc2626; --k-cdn: #0891b2; --k-service: #2563eb;
+  --k-worker: #059669; --k-database: #7c3aed; --k-cache: #ea580c; --k-queue: #db2777; --k-storage: #0d9488;
+  --k-volume: #64748b; --k-external: #b45309; --k-actor: #0369a1;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -99,6 +103,9 @@
     --e-raise: #f0687f; --label-bg: #1f2330; --label-ink: #c3c9d8;
     --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4); --shadow: 0 1px 2px rgba(0, 0, 0, 0.35), 0 8px 20px -8px rgba(0, 0, 0, 0.6);
     --shadow-lift: 0 2px 4px rgba(0, 0, 0, 0.4), 0 16px 32px -10px rgba(0, 0, 0, 0.7);
+    --k-client: #38bdf8; --k-gateway: #818cf8; --k-waf: #f87171; --k-cdn: #22d3ee; --k-service: #60a5fa;
+    --k-worker: #34d399; --k-database: #a78bfa; --k-cache: #fb923c; --k-queue: #f472b6; --k-storage: #2dd4bf;
+    --k-volume: #94a3b8; --k-external: #fbbf24; --k-actor: #7dd3fc;
     color-scheme: dark;
   }
 }
@@ -118,6 +125,9 @@
   --e-raise: #f0687f; --label-bg: #1f2330; --label-ink: #c3c9d8;
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4); --shadow: 0 1px 2px rgba(0, 0, 0, 0.35), 0 8px 20px -8px rgba(0, 0, 0, 0.6);
   --shadow-lift: 0 2px 4px rgba(0, 0, 0, 0.4), 0 16px 32px -10px rgba(0, 0, 0, 0.7);
+  --k-client: #38bdf8; --k-gateway: #818cf8; --k-waf: #f87171; --k-cdn: #22d3ee; --k-service: #60a5fa;
+  --k-worker: #34d399; --k-database: #a78bfa; --k-cache: #fb923c; --k-queue: #f472b6; --k-storage: #2dd4bf;
+  --k-volume: #94a3b8; --k-external: #fbbf24; --k-actor: #7dd3fc;
   color-scheme: dark;
 }
 
@@ -999,7 +1009,9 @@ button:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--indigo
 .bas-btn.no.on { background: var(--rose-soft); font-weight: 700; }
 
 .bnode { width: 180px; min-height: 58px; border: 1.5px solid var(--slate-line); background: var(--surface); border-radius: 8px; padding: 6px 10px; display: flex; flex-direction: column; justify-content: center; box-shadow: var(--shadow-sm); }
-.bnode-type { font-size: 9px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-3); }
+.bnode-type { display: flex; align-items: center; gap: 5px; font-size: 9px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-3); }
+.bnode-tech { font-size: 10.5px; color: var(--ink-3); line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bnode .kind-icon { flex: none; }
 .bnode-label { font-size: 12.5px; font-weight: 600; color: var(--ink); line-height: 1.25; }
 .bnode .react-flow__handle { opacity: 0; }
 .bn-actor { border-color: var(--sky-line); background: var(--sky-soft); border-radius: 999px; text-align: center; }
@@ -1007,6 +1019,30 @@ button:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--indigo
 .bn-external { border-color: var(--amber-line); background: var(--amber-soft); border-style: dashed; }
 .bn-store { border-color: var(--violet-line); background: var(--violet-soft); border-radius: 4px 4px 14px 14px; }
 .bn-decision { border-color: var(--await-line); background: var(--await-bg); }
+/* architecture kinds: icon and kind label take the accent, the box its tint */
+.bn-client { border-color: var(--sky-line); background: var(--sky-soft); }
+.bn-client .bnode-type { color: var(--sky-ink); }
+.bn-gateway { border-color: var(--indigo-line); background: var(--indigo-soft); }
+.bn-gateway .bnode-type { color: var(--indigo-ink); }
+.bn-waf { border-color: var(--rose-line); background: var(--rose-soft); }
+.bn-waf .bnode-type { color: var(--rose-ink); }
+.bn-cdn { border-color: var(--sky-line); background: var(--surface); }
+.bn-cdn .bnode-type { color: var(--sky-ink); }
+.bn-service { border-color: var(--indigo-line); background: var(--surface); border-width: 2px; }
+.bn-service .bnode-type { color: var(--indigo-ink); }
+.bn-worker { border-color: var(--green-line); background: var(--green-soft); }
+.bn-worker .bnode-type { color: var(--green-ink); }
+.bn-database { border-color: var(--violet-line); background: var(--violet-soft); border-radius: 4px 4px 14px 14px; }
+.bn-database .bnode-type { color: var(--violet-ink); }
+.bn-cache { border-color: var(--rose-line); background: var(--surface); border-radius: 4px 4px 14px 14px; }
+.bn-cache .bnode-type { color: var(--rose-ink); }
+.bn-queue { border-color: var(--amber-line); background: var(--amber-soft); }
+.bn-queue .bnode-type { color: var(--amber-ink); }
+.bn-storage { border-color: var(--slate-line); background: var(--slate-soft); border-radius: 4px 4px 14px 14px; }
+.bn-storage .bnode-type { color: var(--slate-ink); }
+.bn-actor .bnode-type { color: var(--sky-ink); justify-content: center; }
+.bn-external .bnode-type { color: var(--amber-ink); }
+.bn-store .bnode-type { color: var(--violet-ink); }
 .bn-start, .bn-end { border-color: var(--green-line); background: var(--green-soft); border-radius: 999px; text-align: center; }
 .bedge .react-flow__edge-path { stroke: var(--e-flow); stroke-width: 1.5; }
 .discovery-board .react-flow__edge-text { font-size: 11px; fill: var(--label-ink); }
@@ -1331,6 +1367,9 @@ button:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--indigo
 .bnfr-chev { flex: none; width: 24px; height: 24px; border: 0; border-radius: 6px; background: transparent; color: var(--ink-3); cursor: pointer; }
 .bnfr-chev:hover { background: var(--hover); color: var(--ink); }
 .bnfr-line .bas-btn { flex: none; }
+.bnfr-why { padding: 0 8px 8px 34px; margin-top: -4px; font-size: 11.5px; line-height: 16px; color: var(--ink-3); }
+.bnfr-custom.rejected .bnfr-name { text-decoration: line-through; color: var(--ink-3); }
+.bnfr-text { width: 100%; }
 .bnfr-edit { display: flex; flex-direction: column; gap: 8px; padding: 2px 12px 12px 34px; }
 .bnfr-edit .link-btn { align-self: flex-start; }
 /* tracing an actor through a diagram */
@@ -1363,3 +1402,81 @@ button:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--indigo
 .mock-page { flex: 1; width: 100%; border: 0; background: #fff; }
 .mock-none { flex: 1; display: grid; place-items: center; color: var(--ink-3); font-size: 14px; }
 .bf-choice-q { display: flex; align-items: center; justify-content: space-between; }
+
+/* Architecture: icon tiles (the icon is the kind; its colour is the kind's accent), deployment
+   boundaries around them (dashed: network, cloud; solid: host, cluster, container), and arrow
+   labels on pills. */
+.bnode.anode { --k: var(--k-service); width: 100%; height: 100%; min-height: 0; padding: 12px 10px 10px; gap: 3px; align-items: center; justify-content: flex-start; text-align: center; border-radius: 16px; border: 1px solid color-mix(in srgb, var(--k) 26%, transparent); border-style: solid; background: color-mix(in srgb, var(--k) 6%, var(--surface)); box-shadow: var(--shadow-sm); }
+.bnode.anode.bn-client, .bnode.anode.bn-mobile { --k: var(--k-client); }
+.bnode.anode.bn-gateway { --k: var(--k-gateway); }
+.bnode.anode.bn-waf { --k: var(--k-waf); }
+.bnode.anode.bn-cdn { --k: var(--k-cdn); }
+.bnode.anode.bn-worker { --k: var(--k-worker); }
+.bnode.anode.bn-database, .bnode.anode.bn-store { --k: var(--k-database); }
+.bnode.anode.bn-cache { --k: var(--k-cache); }
+.bnode.anode.bn-queue { --k: var(--k-queue); }
+.bnode.anode.bn-storage { --k: var(--k-storage); }
+.bnode.anode.bn-volume { --k: var(--k-volume); }
+.bnode.anode.bn-external { --k: var(--k-external); border-style: dashed; }
+.bnode.anode.bn-actor { --k: var(--k-actor); }
+.anode > * { flex-shrink: 0; }
+.anode-icon { color: var(--k); line-height: 0; margin-bottom: 4px; }
+.anode-icon .kind-icon { stroke-width: 1.5; }
+.anode-name { font-size: 15px; font-weight: 700; color: var(--ink); line-height: 1.2; }
+.anode-tech { font-size: 12.5px; color: var(--ink-3); line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.anode-users { margin-top: auto; display: inline-flex; align-items: center; gap: 4px; max-width: 100%; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; color: var(--k); background: color-mix(in srgb, var(--k) 12%, transparent); }
+.anode-users span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.anode-users .kind-icon { flex: none; }
+.bgroup, .bgroup-head { --g-line: var(--slate-line); --g-fill: color-mix(in srgb, var(--slate-line) 6%, transparent); }
+.bg-network, .bg-cloud { --g-line: var(--k-gateway); --g-fill: color-mix(in srgb, var(--k-gateway) 4%, transparent); }
+.bg-cluster { --g-line: var(--k-worker); --g-fill: color-mix(in srgb, var(--k-worker) 4%, transparent); }
+.bg-container { --g-line: color-mix(in srgb, var(--k-service) 55%, var(--slate-line)); --g-fill: color-mix(in srgb, var(--k-service) 5%, var(--board)); }
+.bgroup { width: 100%; height: 100%; border-radius: 18px; border: 1.5px solid var(--g-line); background: var(--g-fill); }
+.bgroup.bg-network, .bgroup.bg-cloud { border-style: dashed; border-width: 2px; }
+.bgroup-head { display: inline-flex; align-items: center; gap: 8px; height: 30px; padding: 0 10px 0 8px; max-width: 100%; border-radius: 8px; color: var(--g-line); background: var(--board); border: 1px solid color-mix(in srgb, var(--g-line) 45%, transparent); }
+.bgroup-label { font-size: 14px; font-weight: 700; color: var(--ink); white-space: nowrap; }
+.bgroup-tech { font-size: 12.5px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bgroup-head .kind-icon { flex: none; }
+.discovery-board .aedge .react-flow__edge-path { stroke-width: 2; }
+.discovery-board .aedge .react-flow__edge-text { font-size: 12.5px; font-weight: 600; font-family: var(--mono); }
+.discovery-board .aedge .react-flow__edge-textbg { stroke: var(--line); stroke-width: 1; }
+
+/* a section Claude is still drafting: a quiet placeholder that pulses until the real card replaces it */
+.bt-drafting { border-style: dashed; background: color-mix(in srgb, var(--indigo-soft) 40%, transparent); animation: bf-drafting 1.8s ease-in-out infinite; }
+.bt-drafting .bf-title { color: var(--ink-2); }
+.bt-drafting .bf-empty { color: var(--indigo-ink); font-style: normal; font-weight: 600; background: linear-gradient(100deg, transparent 30%, color-mix(in srgb, var(--indigo) 18%, transparent) 50%, transparent 70%) 0 0 / 220% 100% no-repeat; animation: bf-shimmer 2.2s linear infinite; }
+@keyframes bf-drafting { 0%, 100% { opacity: 1; } 50% { opacity: 0.62; } }
+@keyframes bf-shimmer { from { background-position: 120% 0; } to { background-position: -120% 0; } }
+@media (prefers-reduced-motion: reduce) { .bt-drafting, .bt-drafting .bf-empty { animation: none; } }
+
+/* sidebar: Start implementation */
+.bstart { padding: 10px 6px 0; display: flex; flex-direction: column; gap: 6px; }
+.bstart-btn { width: 100%; display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
+.bstart-btn:disabled { opacity: 0.55; cursor: default; filter: none; }
+.bstart-btn:disabled:hover { filter: none; background: var(--indigo); }
+.bstart-hint { font-size: 11.5px; color: var(--ink-3); line-height: 1.4; }
+.bstart-spin { width: 12px; height: 12px; border-radius: 50%; border: 2px solid rgba(255,255,255,0.4); border-top-color: #fff; animation: bstart-spin 0.8s linear infinite; }
+@keyframes bstart-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .bstart-spin { animation: none; } }
+
+/* Decisions: the application decision log (Requirements) */
+.bdl-card { gap: 10px; }
+.bdl-card .bas-btn { width: 28px; height: 24px; padding: 0; display: grid; place-items: center; font-size: 12px; }
+.bt-appdecisions { border-color: var(--indigo-line); }
+.bdl-title { color: var(--ink-2); }
+.bdl-arrow { color: var(--ink-3); }
+.bdl-choice { color: var(--ink); font-weight: 650; }
+.bdl-why { padding: 0 0 6px; }
+.bdl-row.as-open { background: color-mix(in srgb, var(--await-soft, transparent) 60%, transparent); }
+.bdl-row.as-rejected .bdl-choice { text-decoration: line-through; color: var(--ink-3); }
+.bdl-src { flex: none; font-size: 10.5px; color: var(--ink-3); }
+.bdl-src.src-claude { color: var(--indigo-ink); }
+.bdl-src.src-user { color: var(--green-ink); }
+
+/* Progress strip: what Claude is doing, one line and a slim bar in the status bar */
+.sb-progress { gap: 10px; color: #fff; font-weight: 600; }
+.sb-pbar { position: relative; width: 120px; height: 3px; border-radius: 999px; overflow: hidden; background: rgba(255, 255, 255, 0.22); }
+.sb-pbar > span { display: block; height: 100%; border-radius: inherit; background: #8ee6b8; transition: width 0.4s ease; }
+.sb-pbar.indeterminate > span { position: absolute; width: 40%; animation: sb-slide 1.4s ease-in-out infinite; }
+@keyframes sb-slide { from { left: -40%; } to { left: 100%; } }
+@media (prefers-reduced-motion: reduce) { .sb-pbar.indeterminate > span { animation: none; width: 100%; opacity: 0.5; } }

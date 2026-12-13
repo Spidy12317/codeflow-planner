@@ -1,16 +1,20 @@
+import { settledChanges, createBatcher } from '../../../../domain/discovery/boardChanges.js'
 import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { ReactFlow, ReactFlowProvider, Background, BaseEdge, EdgeText, Controls, MiniMap, Handle, Position, applyNodeChanges, getBezierPath, getSmoothStepPath, useInternalNode, useNodesInitialized, useReactFlow, useStore } from '@xyflow/react'
 import { tip } from '../../tooltip.jsx'
+import { KindIcon } from '../../shell.jsx'
 import { Thinking } from '../../Chat.jsx'
-import { AgentName, agentName, useLink } from '../../agent.js'
-import { LAYOUT_VERSION, MEASURED, SECTION_FRAME, layoutBoard, placed } from './boardLayout.js'
+import { AgentName, useLink } from '../../agent.js'
+import { LAYOUT_VERSION, MEASURED, layoutBoard, placed } from './boardLayout.js'
 import { SEQ, playWaves } from './diagramLayout.js'
-import { Actions, Doc, FIELD, Followups, Highlight, useActions, useHighlight } from './context.js'
+import { Actions, Doc, FIELD, Followups, Highlight, useActions, useDiscovery, useHighlight } from './context.js'
 import { Correction, ShortMessage } from './correction.jsx'
-import { ApisNode, DecisionsNode, EntityNode, EstimatesNode, NfrListNode, RisksNode, StageNode } from './stageNodes.jsx'
+import { ApisNode, AppDecisionsNode, DecisionsNode, EntityNode, EstimatesNode, NfrListNode, RisksNode, StageNode } from './stageNodes.jsx'
 import { MockupViewer, ScreenNode } from './mockups.jsx'
-import { DIAGRAM_LABEL, PRIORITIES, answerNfr, confirmNfr, diagramTitle, discoveryReadiness, normalizeDiscovery, validateDiscovery } from '../../../../domain/discovery/model.js'
-import { NEXT, SCREEN_DRAFTERS, STAGES, STAGE_LABEL, approveStage, coreApproved, reopenStage, requestScreens, restage, startDrafting } from '../../../../domain/discovery/stages.js'
+import { PRIORITIES, answerNfr, confirmNfr, discoveryReadiness, normalizeDiscovery, syncAnswerDecisions, discoveryProblems } from '../../../../domain/discovery/model.js'
+import { NEXT, SCREEN_DRAFTERS, STAGES, liveDrafting, STAGE_LABEL, approveStage, coreApproved, reopenStage, requestScreens, restage, startDrafting } from '../../../../domain/discovery/stages.js'
+import { activeDrafting } from '../../../../domain/discovery/progress.js'
+import { implementationGate, startMessage } from '../../../../domain/discovery/implementation.js'
 import { uid } from '../../../../domain/plan/model.js'
 
 // Discovery view (discovery.json): the system design before any flow, as one whiteboard with a
@@ -18,17 +22,6 @@ import { uid } from '../../../../domain/plan/model.js'
 // tiles, decides assumptions and edits right on the notes, and approves each stage on its
 // header. Editing a stage takes its approval away and flags the stages built on it.
 // Frames can be dragged; Tidy layout resets.
-
-const SECTIONS = [
-  ['goal', 'Problem statement'],
-  ['questions', 'Questions'],
-  ['assumptions', 'Assumptions'],
-  ['requirements', 'Functional'],
-  ['nfr', 'Non-functional'],
-  ['actors', 'Actors'],
-  ['constraints', 'Constraints'],
-  ['outOfScope', 'Out of scope'],
-]
 
 // The diagram being played (▶ on its frame): { diagram, step, total, running, caption,
 // toggle(diagramId), restart() }. A step is a wave of arrows that animate together.
@@ -430,7 +423,7 @@ function roundedPath(pts) {
 }
 
 function StepEdge(props) {
-  const [path, labelX, labelY] = getSmoothStepPath(props)
+  const [path, labelX, labelY] = getSmoothStepPath({ ...props, borderRadius: 14 })
   return <Arrow path={path} labelX={labelX} labelY={labelY} {...pass(props)} />
 }
 function CurveEdge(props) {
@@ -439,14 +432,62 @@ function CurveEdge(props) {
 }
 const edgeTypes = { routed: RoutedEdge, step: StepEdge, curve: CurveEdge }
 
+// An architecture box: an icon tile, the icon first (its colour and shape say the kind), the
+// name under it, the technology muted under that, and who uses a client. The kind is in the
+// tooltip. Arrows join any side (handle "<side>-in" / "<side>-out").
+const SIDES = [['top', Position.Top], ['right', Position.Right], ['bottom', Position.Bottom], ['left', Position.Left]]
+const KIND_NAME = { client: 'Client', mobile: 'Mobile app', gateway: 'Gateway / load balancer', waf: 'Web application firewall', cdn: 'CDN', service: 'Service', worker: 'Worker', database: 'Database', cache: 'Cache', queue: 'Queue', storage: 'Object storage', volume: 'Volume', external: 'External service', actor: 'Actor' }
+function ArchNode({ node, users }) {
+  const kind = KIND_NAME[node.type] || node.type
+  return (
+    <div className={`bnode anode bn-${node.type}`} {...tip(node.label, { desc: [kind + (node.tech ? ` · ${node.tech}` : ''), node.desc].filter(Boolean).join('\n') })}>
+      {SIDES.map(([side, pos]) => (
+        <span key={side}>
+          <Handle type="target" position={pos} id={`${side}-in`} isConnectable={false} />
+          <Handle type="source" position={pos} id={`${side}-out`} isConnectable={false} />
+        </span>
+      ))}
+      <div className="anode-icon">
+        <KindIcon kind={node.type} size={56} />
+      </div>
+      <div className="anode-name">{node.label}</div>
+      {node.tech && <div className="anode-tech">{node.tech}</div>}
+      {users && (
+        <div className="anode-users">
+          <KindIcon kind="actor" size={12} />
+          <span>{users.join(', ')}</span>
+        </div>
+      )}
+    </div>
+  )
+}
+
+// A deployment boundary around architecture boxes: a compose network, VPC, cluster, host or
+// container, its kind's icon and its name in the corner.
+// (The box and its name are two nodes: the name sits above the arrows crossing into the box.)
+const GroupNode = memo(function GroupNode({ data: { group } }) {
+  return <div className={`bgroup bg-${group.kind}`} />
+})
+const GroupLabelNode = memo(function GroupLabelNode({ data: { group } }) {
+  return (
+    <div className={`bgroup-head bg-${group.kind}`} {...(group.desc ? tip(group.label, { desc: group.desc }) : {})}>
+      <KindIcon kind={group.kind} size={18} />
+      <span className="bgroup-label">{group.label}</span>
+      {group.tech && <span className="bgroup-tech">{group.tech}</span>}
+    </div>
+  )
+})
+
 const DiagramNode = memo(function DiagramNode({ data }) {
   const { node, dir } = data
+  if (data.arch) return <ArchNode node={node} users={data.users} />
   const [into, out] = dir === 'TB' ? [Position.Top, Position.Bottom] : [Position.Left, Position.Right]
   return (
     <div className={`bnode bn-${node.type}`} {...(node.desc ? tip(node.label, { desc: node.desc }) : {})}>
       <Handle type="target" position={into} isConnectable={false} />
-      <div className="bnode-type">{node.type}</div>
+      <div className="bnode-type"><KindIcon kind={node.type} />{node.type}</div>
       <div className="bnode-label">{node.label}</div>
+      {node.tech && <div className="bnode-tech">{node.tech}</div>}
       <Handle type="source" position={out} isConnectable={false} />
       {/* swimlane arrows that skip over a box in their lane run underneath it */}
       <Handle type="source" position={Position.Bottom} id="below-out" isConnectable={false} />
@@ -485,8 +526,9 @@ const SeqNode = memo(function SeqNode({ data: { diagram } }) {
           <line className="bseq-life" x1={cx(n.id)} y1={SEQ.HEAD - 14} x2={cx(n.id)} y2={height - 6} />
           <foreignObject x={cx(n.id) - SEQ.COL / 2 + 12} y={0} width={SEQ.COL - 24} height={SEQ.HEAD - 18}>
             <div className={`bnode bseq-part bn-${n.type || 'system'}`}>
-              <div className="bnode-type">{n.type || 'system'}</div>
+              <div className="bnode-type"><KindIcon kind={n.type} />{n.type || 'system'}</div>
               <div className="bnode-label">{n.label}</div>
+              {n.tech && <div className="bnode-tech">{n.tech}</div>}
             </div>
           </foreignObject>
         </g>
@@ -532,10 +574,13 @@ const nodeTypes = {
   estimates: EstimatesNode,
   apis: ApisNode,
   entity: EntityNode,
+  appdecisions: AppDecisionsNode,
   decisions: DecisionsNode,
   risks: RisksNode,
   screen: ScreenNode,
   dnode: DiagramNode,
+  dgroup: GroupNode,
+  dglabel: GroupLabelNode,
   band: BandNode,
   seq: SeqNode,
 }
@@ -609,7 +654,9 @@ function Board({ discovery, stage, theme, focus, onMove }) {
   const zoomedOut = useStore((s) => s.transform[2] < SUMMARY_ZOOM)
   const play = usePlayback(discovery)
   const [sizes, setSizes] = useState({})
-  const built = useMemo(() => layoutBoard(discovery, sizes, placed(discovery)), [discovery, sizes])
+  const { drafting } = useDiscovery()
+  const draftingStage = drafting?.stage ?? null
+  const built = useMemo(() => layoutBoard(discovery, sizes, placed(discovery), draftingStage), [discovery, sizes, draftingStage])
 
   // Local nodes so frames follow the pointer while dragged; keep measured sizes across rebuilds.
   const [nodes, setNodes] = useState(built.nodes)
@@ -643,7 +690,9 @@ function Board({ discovery, stage, theme, focus, onMove }) {
     if (!ready) return
     if (focus?.id) {
       opened.current = true
-      rf.fitView({ nodes: [{ id: focus.id }], padding: 0.12, maxZoom: 1.1, duration: 400 })
+      // A stage fits its header and every frame in its column; anything else, that one node.
+      const column = focus.stage && built.nodes.filter((n) => n.id === `stage-${focus.stage}` || (n.type === 'frame' && n.data.stage === focus.stage)).map((n) => ({ id: n.id }))
+      rf.fitView({ nodes: column?.length ? column : [{ id: focus.id }], padding: column?.length ? 0.08 : 0.12, maxZoom: column?.length ? 1 : 1.1, duration: 400 })
     } else if (!opened.current) {
       opened.current = true
       const open = stage || 'requirements'
@@ -700,7 +749,7 @@ function Board({ discovery, stage, theme, focus, onMove }) {
       edges: shown.edges.map((e) => (e.id.startsWith(prefix) ? { ...e, className: `${e.className || ''}${mark(litEdges.has(e.id))}` } : e)),
     }
   }, [shown, trace])
-  const isActor = (n) => n.type === 'dnode' && n.data.node?.type === 'actor'
+  const isActor = (n) => n.type === 'dnode' && ['actor', 'client', 'mobile'].includes(n.data.node?.type)
 
   return (
     <Playback.Provider value={play}>
@@ -770,37 +819,56 @@ function linksOf(d) {
 
 const STATE_TONE = { approved: 'ok', review: 'warn', draft: 'now' }
 
-export function DiscoveryView({ doc, save, project, setAuto, theme, chatOpen, onOpenChat, threads = [], onSend, onThreadStatus }) {
+export function DiscoveryView({ doc, save, project, setAuto, theme, chatOpen, onOpenChat, threads = [], hasFlows = false, onSend, onThreadStatus }) {
   const link = useLink()
   const discovery = useMemo(() => normalizeDiscovery(doc || {}), [doc])
   const ready = useMemo(() => discoveryReadiness(discovery), [discovery])
-  const problems = useMemo(() => validateDiscovery(discovery), [discovery])
+  // Problems grouped by the stage they belong to; shown on that stage's row in the sidebar.
+  const problems = useMemo(() => discoveryProblems(discovery), [discovery])
   const [focus, setFocus] = useState(null)
   const [viewing, setViewing] = useState(null) // the screen open full size
+  const [clock, setClock] = useState(() => Date.now())
 
   const latest = useRef(discovery)
   latest.current = discovery
+  // Batches board answers into one chat message to Claude, sent a few seconds after the last
+  // edit (or when leaving the board).
+  const sendRef = useRef(onSend)
+  sendRef.current = onSend
+  const threadRef = useRef(null)
+  const notify = useRef(null)
+  if (!notify.current) notify.current = createBatcher({ send: (text) => sendRef.current?.({ view: 'chat', text, ...(threadRef.current && { threadId: threadRef.current }) }) })
+  useEffect(() => () => notify.current.flush(), [])
 
   // Saves a changed copy. A stage whose content changed loses its approval and the stages
   // built on it are flagged for review; moving things on the board changes no stage.
   const change = useCallback(
     (fn) => {
+      const edit = (prev) => {
+        const next = structuredClone(prev)
+        fn(next)
+        syncAnswerDecisions(next) // an answer given or cleared updates its decision
+        restage(prev, next)
+        next.status = coreApproved(next) ? 'approved' : 'draft'
+        return next
+      }
       const prev = latest.current
-      const next = structuredClone(prev)
-      fn(next)
-      restage(prev, next)
-      next.status = coreApproved(next) ? 'approved' : 'draft'
-      save(next)
+      const next = edit(prev)
+      // If Claude writes another card before this is saved, the edit is replayed on its version.
+      save(next, (remote) => edit(normalizeDiscovery(remote)))
+      // What the user settled goes to Claude as one batched message (board edits only).
+      notify.current?.add(settledChanges(prev, next))
     },
     [save],
   )
   // The latest chat thread, so a message sent from the board joins the conversation.
   const chatThread = useMemo(() => threads.filter((t) => t.view === 'chat').at(-1)?.id, [threads])
+  threadRef.current = chatThread
   const actions = useMemo(
     () => ({
       setGoal: (goal) => change((b) => (b.goal = goal)),
       answer: (id, answer) => change((b) => (b.questions.find((q) => q.id === id).answer = answer)),
-      decide: (id, fields) => change((b) => Object.assign(b.assumptions.find((a) => a.id === id) || b.nfr.security.find((s) => s.id === id), fields)),
+      decide: (id, fields) => change((b) => Object.assign(b.assumptions.find((a) => a.id === id) || b.appDecisions.find((a) => a.id === id) || b.nfr.security.find((s) => s.id === id) || b.nfr.custom.find((c) => c.id === id), fields)),
       setReq: (id, fields) => change((b) => Object.assign(b.requirements.find((r) => r.id === id), fields)),
       setItem: (list, id, fields) => change((b) => Object.assign(b[list].find((x) => x.id === id), fields)),
       add: (list, item) => change((b) => b[list].push({ id: uid(list[0]), ...item })),
@@ -852,16 +920,30 @@ export function DiscoveryView({ doc, save, project, setAuto, theme, chatOpen, on
   // What Claude is drafting after an approval, until it has written that stage (the drafting
   // mark clears) or answered in the chat since.
   const drafting = useMemo(() => {
-    const d = discovery.drafting
-    const replied = d && threads.some((t) => t.view === 'chat' && t.messages.some((m) => m.author === 'claude' && m.at > d.since))
-    return d && !replied ? d : null
-  }, [discovery.drafting, threads])
+    return activeDrafting(discovery, threads, clock)
+  }, [discovery.drafting, threads, clock])
   const doc_ = useMemo(() => ({ discovery, ready, drafting }), [discovery, ready, drafting])
+  // Drafting lapses by itself when Claude stops touching it: re-check while it is on.
+  useEffect(() => {
+    if (!discovery.drafting) return
+    const t = setInterval(() => setClock(Date.now()), 10000)
+    return () => clearInterval(t)
+  }, [discovery.drafting])
 
-  const counts = { questions: ready.openQuestions.length, assumptions: ready.openAssumptions.length, nfr: ready.stages.requirements.open.length }
-  const empty = !discovery.goal && !discovery.requirements.length && !discovery.questions.length && !discovery.diagrams.length
-  const fly = (id) => setFocus({ id, n: Date.now() })
-  const designed = discovery.apis.length + discovery.entities.length + discovery.decisions.length + discovery.risks.length + discovery.diagrams.length + discovery.screens.length > 0
+  const open = Object.fromEntries(STAGES.map((s) => [s, ready.stages[s].open.length]))
+  const gate = useMemo(() => implementationGate(discovery), [discovery])
+  // Started until Claude replies in the chat: the last chat message is our own start message.
+  const text = startMessage(hasFlows)
+  const started = useMemo(() => {
+    const last = threads.filter((t) => t.view === 'chat').flatMap((t) => t.messages).sort((a, b) => (a.at > b.at ? 1 : -1)).at(-1)
+    return last?.author === 'user' && (last.text === startMessage(true) || last.text === startMessage(false))
+  }, [threads])
+  const start = () => {
+    if (!gate.ready || started) return
+    onSend?.({ view: 'chat', text, ...(chatThread && { threadId: chatThread }) })
+  }
+  const empty = !drafting && !discovery.goal && !discovery.requirements.length && !discovery.questions.length && !discovery.diagrams.length
+  const fly = (stage) => setFocus({ id: `stage-${stage}`, stage, n: Date.now() })
 
   // Nothing to look at yet: the idea starts in the chat.
   useEffect(() => {
@@ -869,65 +951,37 @@ export function DiscoveryView({ doc, save, project, setAuto, theme, chatOpen, on
   }, [empty, doc === undefined]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const current = ready.stage
+  // Each problem goes on its stage's row; one that names no known stage goes on the current one.
+  const stageProblems = Object.fromEntries(STAGES.map((s) => [s, []]))
+  for (const p of problems) stageProblems[STAGES.includes(p.stage) ? p.stage : current || 'design'].push(p.text)
   return (
     <>
       <aside className="sidebar">
         <div className="side-title">Discovery</div>
         <div className={`bstatus bs-${discovery.status}`}>{discovery.status === 'approved' ? '✓ Approved' : current ? `Stage: ${STAGE_LABEL[current]}` : 'Draft'}</div>
-        <p className="side-note">
-          {empty
-            ? <>Describe your idea in the <b>chat</b> on the right. {AgentName(link)} lays out what to build here, one stage at a time.</>
-            : discovery.status === 'approved'
-              ? <>{AgentName(link)} drafts the flows from it next.</>
-              : <>Work through <b>{STAGE_LABEL[current]}</b>: answer, confirm or change what {agentName(link)} suggested, then approve it on its header: {agentName(link)} starts on the next stage. Send <b>"done"</b> in the chat when you want {agentName(link)} to pick up your answers before that.</>}
-        </p>
         {!empty && (
           <nav className="bnav" aria-label="Discovery stages">
             <div className="side-label">Stages</div>
             {STAGES.map((s, i) => {
               const state = ready.stages[s].state
               return (
-                <button key={s} className={`trow bnav-stage ${s === current ? 'on' : ''}`} onClick={() => fly(`stage-${s}`)}>
+                <button key={s} className={`trow bnav-stage ${s === current ? 'on' : ''}`} onClick={() => fly(s)} title={stageProblems[s].join('\n') || undefined}>
                   <span className={`bnav-n st-${state}`}>{state === 'approved' ? '✓' : i + 1}</span>
                   <span className="tlabel">{STAGE_LABEL[s]}</span>
+                  {open[s] > 0 && <span className="tbadge-sm">{open[s]} open</span>}
                   {STATE_TONE[state] && state !== 'approved' && <span className={`tbadge-sm tone-${STATE_TONE[state]}`}>{state === 'review' ? 'review' : s === current ? 'now' : 'draft'}</span>}
+                  {stageProblems[s].length > 0 && <span className="tbadge-sm tone-warn">⚠ {stageProblems[s].length}</span>}
                 </button>
               )
             })}
-            <div className="side-label">Requirements</div>
-            {SECTIONS.map(([id, label]) => (
-              <button key={id} className="trow" onClick={() => fly(SECTION_FRAME[id])}>
-                <span className="tlabel">{label}</span>
-                {counts[id] > 0 && <span className="tbadge-sm">{counts[id]} open</span>}
-              </button>
-            ))}
-            {designed && <div className="side-label">Design</div>}
-            {discovery.apis.length > 0 && <button className="trow" onClick={() => fly('f-api')}><span className="tlabel">Endpoints</span></button>}
-            {discovery.entities.length > 0 && <button className="trow" onClick={() => fly('f-entities')}><span className="tlabel">Entities</span></button>}
-            {discovery.decisions.length > 0 && <button className="trow" onClick={() => fly('f-decisions')}><span className="tlabel">Decisions</span></button>}
-            {discovery.risks.length > 0 && <button className="trow" onClick={() => fly('f-risks')}><span className="tlabel">Risks</span></button>}
-            {discovery.diagrams.map((d) => (
-              <button key={d.id} className="trow" onClick={() => fly(`f-d-${d.id}`)}>
-                <span className="tlabel">{diagramTitle(discovery, d) || DIAGRAM_LABEL[d.kind]}</span>
-              </button>
-            ))}
-            {discovery.screens.length > 0 && <button className="trow" onClick={() => fly('f-screens')}><span className="tlabel">Screens</span></button>}
           </nav>
         )}
-        {ready.missing.length > 0 && !empty && (
-          <div className="side-section">
-            <div className="side-label">Still missing in {STAGE_LABEL[current]}</div>
-            {ready.missing.map((m) => (
-              <div key={m} className="finding-row">{m}</div>
-            ))}
-          </div>
-        )}
-        {problems.length > 0 && (
-          <div className="side-section">
-            <div className="side-label">Problems</div>
-            {problems.map((p) => (
-              <div key={p} className="finding-row sev-error">{p}</div>
-            ))}
+        {!empty && (
+          <div className="side-section bstart">
+            <button className="ins-btn tone-primary bstart-btn" disabled={!gate.ready || started} onClick={start} {...tip('Start implementation', { desc: 'Tells Claude the discovery is done: it drafts the flows from it and follows the plan protocol.', side: 'right' })}>
+              {started ? <><span className="bstart-spin" aria-hidden /> Started</> : 'Start implementation'}
+            </button>
+            {!gate.ready && <div className="bstart-hint">{gate.hint}</div>}
           </div>
         )}
         <div className="side-section bside-foot">
