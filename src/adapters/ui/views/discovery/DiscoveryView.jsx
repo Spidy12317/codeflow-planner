@@ -125,7 +125,7 @@ function AskScreens() {
       <div className="bf-choice-q">How do you want to go?</div>
       <button className={`bf-choice-btn ${FIELD}`} onClick={() => setOrder('backend-first')}>
         <b>Backend first, screens alongside</b>
-        <span>{AgentName(link)} builds the backend now and drafts the screens in parallel. The web pages wait for your approval of the screens.</span>
+        <span>{AgentName(link)} drafts the screens now. When you press Start implementation, the backend is built while the screens are settled; the web pages wait for your approval of the screens.</span>
       </button>
       <button className={`bf-choice-btn ${FIELD}`} onClick={() => setOrder('screens-first')}>
         <b>Screens first, then the backend</b>
@@ -880,9 +880,12 @@ export function DiscoveryView({ doc, save, project, setAuto, theme, chatOpen, on
         const next = NEXT[stage]
         change((b) => {
           approveStage(b, stage)
-          startDrafting(b, next)
+          if (next) startDrafting(b, next)
         })
-        const text = next === 'flows' ? `Approved ${STAGE_LABEL[stage]}. The discovery is complete: go ahead and draft the flows.` : `Approved ${STAGE_LABEL[stage]}. Go ahead with the ${STAGE_LABEL[next]}.`
+        // Screens come last: nothing is drafted after them.
+        const text = !next
+          ? `Approved ${STAGE_LABEL[stage]}.${latest.current.stages.screens.order === 'backend-first' ? ' Once implementation has started, build the web pages from their mockups.' : ''}`
+          : next === 'flows' ? `Approved ${STAGE_LABEL[stage]}. The discovery is complete: go ahead and draft the flows.` : `Approved ${STAGE_LABEL[stage]}. Go ahead with the ${STAGE_LABEL[next]}.`
         onSend?.({ view: 'chat', text, ...(chatThread && { threadId: chatThread }) })
       },
       reopen: (stage) => change((b) => reopenStage(b, stage)),
@@ -893,7 +896,7 @@ export function DiscoveryView({ doc, save, project, setAuto, theme, chatOpen, on
           startDrafting(b, 'screens')
         })
         const who = drafters === 'self' ? 'Draft them yourself.' : `Draft them with sub-agents: ${SCREEN_DRAFTERS[drafters].label}.`
-        const text = `${order === 'screens-first' ? 'Please draft the screens first. Hold the backend implementation until I approve them.' : 'Please draft the screens. Go ahead with the backend implementation now and work on the screens alongside; build the web pages once I approve the screens.'} ${who}`
+        const text = `${order === 'screens-first' ? 'Please draft the screens first. Hold the backend implementation until I approve them.' : 'Please draft the screens. I chose the backend first, but do not start implementing yet: I will press Start implementation when I am ready, and then the backend can be built while the screens are settled. Build the web pages only once I approve the screens.'} ${who}`
         onSend?.({ view: 'chat', text, ...(chatThread && { threadId: chatThread }) })
       },
       openScreen: (id) => setViewing(id),
@@ -938,8 +941,10 @@ export function DiscoveryView({ doc, save, project, setAuto, theme, chatOpen, on
     const last = threads.filter((t) => t.view === 'chat').flatMap((t) => t.messages).sort((a, b) => (a.at > b.at ? 1 : -1)).at(-1)
     return last?.author === 'user' && (last.text === startMessage(true) || last.text === startMessage(false))
   }, [threads])
+  // Claude drafts the flows by itself after the final approval: the button waits for that.
+  const draftingFlows = drafting?.stage === 'flows'
   const start = () => {
-    if (!gate.ready || started) return
+    if (!gate.ready || started || draftingFlows) return
     onSend?.({ view: 'chat', text, ...(chatThread && { threadId: chatThread }) })
   }
   const empty = !drafting && !discovery.goal && !discovery.requirements.length && !discovery.questions.length && !discovery.diagrams.length
@@ -978,10 +983,12 @@ export function DiscoveryView({ doc, save, project, setAuto, theme, chatOpen, on
         )}
         {!empty && (
           <div className="side-section bstart">
-            <button className="ins-btn tone-primary bstart-btn" disabled={!gate.ready || started} onClick={start} {...tip('Start implementation', { desc: 'Tells Claude the discovery is done: it drafts the flows from it and follows the plan protocol.', side: 'right' })}>
-              {started ? <><span className="bstart-spin" aria-hidden /> Started</> : 'Start implementation'}
+            <button className="ins-btn tone-primary bstart-btn" disabled={!gate.ready || started || draftingFlows} onClick={start} {...tip('Start implementation', { desc: hasFlows ? 'Tells Claude to check the flows against the discovery, then scaffold and implement following the plan protocol.' : 'Tells Claude the discovery is done: it drafts the flows from it and follows the plan protocol.', side: 'right' })}>
+              {draftingFlows ? <><span className="bstart-spin" aria-hidden /> Drafting the flows…</> : started ? <><span className="bstart-spin" aria-hidden /> Started</> : 'Start implementation'}
             </button>
-            {!gate.ready && <div className="bstart-hint">{gate.hint}</div>}
+            {!gate.ready ? <div className="bstart-hint">{gate.hint}</div>
+              : draftingFlows ? <div className="bstart-hint">{AgentName(link)} started on the flows after your final approval. Nothing is built yet: press Start implementation once they are drafted.</div>
+              : hasFlows && !started && <div className="bstart-hint">Flows are drafted. Review them, then start implementation.</div>}
           </div>
         )}
         <div className="side-section bside-foot">

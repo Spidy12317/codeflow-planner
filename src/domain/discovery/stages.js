@@ -27,8 +27,9 @@ export const STAGE_FIELDS = {
 }
 
 // When the user asks for screens they choose the order:
-//   backend-first   implement the backend now, design the screens alongside; the web pages
-//                   are built once the screens are approved
+//   backend-first   design the screens now; once the user starts implementation (the sidebar
+//                   button) the backend is built alongside, and the web pages once the
+//                   screens are approved
 //   screens-first   design the screens first; nothing is implemented until they are approved
 export const SCREEN_ORDERS = ['backend-first', 'screens-first']
 
@@ -135,7 +136,8 @@ export function reopenStage(d, stage) {
 // `since` is when it started, `touched` its latest sign of life (a write). Placeholder cards
 // show on the stage while it is on.
 export function startDrafting(d, stage, since = new Date().toISOString()) {
-  const keep = d.drafting?.stage === stage ? d.drafting.since : since
+  if (!DRAFTING_STAGES.includes(stage)) throw new Error(`drafting must be one of ${DRAFTING_STAGES.join(', ')}`)
+  const keep = d.drafting && d.drafting.stage === stage ? d.drafting.since : since
   d.drafting = { stage, since: keep, touched: since }
 }
 

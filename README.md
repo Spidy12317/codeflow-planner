@@ -22,7 +22,7 @@ It has five views:
   4. **High-level design**: the architecture and overview diagrams (flow, swimlane or UML
      sequence), decisions with the options weighed, and risks with their mitigation.
   5. **Screens**: HTML mockups of each screen with one shared stylesheet, only when you ask for
-     them. You choose the order (the backend first with the screens alongside, or the screens first:
+     them. You choose the order (the backend first, built alongside the screens once you press Start implementation, or the screens first:
      nothing is built until you approve them) and who drafts them: one sub-agent per screen on
      Haiku reviewed by Sonnet, on Sonnet reviewed by Opus, or Claude itself. Open a mockup full size to click through
      the screens, and ask for changes on any of them. The approved mockups are the starting

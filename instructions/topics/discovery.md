@@ -112,12 +112,14 @@ confirm, and ask questions only for what changes the design and can't be assumed
    - `risks`: per key component, `failure` (what happens when it fails), `mitigation`,
      `impact` high | medium | low.
 6. **Screens**, only after the user asks. On the board they choose the order with the request;
-   when they ask in chat, ask them first: "Start the backend now and work on the screens
-   alongside, or settle the screens first and then build?" and "Who drafts them: sub-agents on
+   when they ask in chat, ask them first: "Build the backend alongside the screens once you
+   start implementation, or settle the screens first and then build?" and "Who drafts them: sub-agents on
    Haiku reviewed by Sonnet, sub-agents on Sonnet reviewed by Opus, or you?" Then
    `op: "screens"` with their `order` and `drafters` (`low`, `medium` or `self`):
-   - `backend-first`: implement the backend now (flows, scaffold, code as usual) and draft the
-     screens alongside; build the web pages only once the screens are approved.
+   - `backend-first`: draft the screens now, but implement nothing until the user presses
+     **Start implementation** on the sidebar; from then build the backend (flows, scaffold,
+     code as usual) while the screens are settled, and the web pages only once the screens
+     are approved.
    - `screens-first`: draft and settle the screens before anything is implemented; scaffolding
      is refused until the user approves them.
    Then `write` the `screens`, one per page a person sees, covering every journey step that

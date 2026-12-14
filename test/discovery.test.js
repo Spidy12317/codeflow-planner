@@ -1025,3 +1025,11 @@ test('progress strip: idle, drafting (sections written), answers sent, starting 
   assert.deepEqual(progressStatus({ discovery: idle, threads: started, execution }), { phase: 'implementing', text: 'Implementing · 2 of 4 tasks', done: 2, total: 4 })
   assert.equal(progressStatus({ discovery: idle, execution: { tasks: [{ status: 'done' }, { status: 'todo' }] } }), null)
 })
+
+test('startDrafting refuses a stage with nothing to draft instead of crashing on no mark', () => {
+  const d = normalizeDiscovery({})
+  assert.equal(d.drafting, null)
+  assert.throws(() => startDrafting(d, undefined), /drafting must be one of/)
+  startDrafting(d, 'api', '2026-01-01T00:00:00.000Z')
+  assert.equal(d.drafting.stage, 'api')
+})

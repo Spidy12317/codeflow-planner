@@ -21,14 +21,14 @@ function next(ready, auto) {
       sc === 'off'
         ? ' Draft screens only if the user asks; then ask whether to start the backend first or the screens first, and pass their choice as order in op screens.'
         : sc === 'approved'
-          ? ' The screens are approved: build the web pages from their mockups (see the discovery guide).'
+          ? ' The screens are approved: once the user has started implementation (Start implementation on the sidebar), build the web pages from their mockups (see the discovery guide).'
           : !ready.screensDrafters
             ? ' Ask the user who drafts the screens (sub-agents on Haiku reviewed by Sonnet, on Sonnet reviewed by Opus, or you) and pass it as drafters in op screen_agents.'
             : ready.screensDrafters !== 'self' && ready.stages.screens.missing.some((m) => m.startsWith('a mockup'))
-              ? ` Draft the missing mockups with sub-agents: op screen_agents (${ready.screensDrafters}).${order === 'screens-first' ? ' Do not scaffold or implement anything until the user approves the screens.' : ' Meanwhile implement the backend.'}`
+              ? ` Draft the missing mockups with sub-agents: op screen_agents (${ready.screensDrafters}).${order === 'screens-first' ? ' Do not scaffold or implement anything until the user approves the screens.' : ' The user chose the backend first: do not implement anything yet. Once they press Start implementation on the sidebar, build the backend while the screens are settled.'}`
               : order === 'screens-first'
             ? ` The user chose screens first: draft and settle the screens (${ready.stages.screens.missing.join(', ') || 'awaiting their approval'}); do not scaffold or implement anything until they approve them.`
-            : ' The user chose the backend first: implement the backend now and draft the screens alongside; build the web pages only after the screens are approved.'
+            : ' The user chose the backend first: draft the screens, but do not implement anything until they press Start implementation on the sidebar; then build the backend while the screens are settled, and the web pages only after the screens are approved.'
     return `Discovery approved.${reviewNote} Read codeflow_guide("planning") and draft the flows from it.${auto ? ' Auto mode is on: after the self-review, approve the flows yourself and go on to scaffold and implement without waiting for a review.' : ' Then wait for the user to review them on the canvas.'}${screens}`
   }
   const label = STAGE_LABEL[ready.stage]
