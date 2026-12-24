@@ -178,6 +178,42 @@ const ListNode = memo(function ListNode({ data: { items, adder, empty } }) {
   )
 })
 
+// A typed answer: kept as a draft while you type (saving each keystroke would mark the
+// question answered and collapse the tile after the first character), saved on Enter or
+// when the field loses focus. Shift+Enter adds a new line.
+function AnswerField({ value, label, onCommit, onStart }) {
+  const [text, setText] = useState(value)
+  const focused = useRef(false)
+  useEffect(() => {
+    if (!focused.current) setText(value)
+  }, [value])
+  const commit = () => onCommit(text.trim())
+  return (
+    <textarea
+      className={`bnote-input grow ${FIELD}`}
+      rows={2}
+      value={text}
+      placeholder="Your answer… (Enter saves, Shift+Enter for a new line)"
+      aria-label={`Answer: ${label}`}
+      onFocus={() => {
+        focused.current = true
+        onStart()
+      }}
+      onBlur={() => {
+        focused.current = false
+        commit()
+      }}
+      onChange={(e) => setText(e.target.value)}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+          e.preventDefault()
+          e.currentTarget.blur() // blur commits
+        }
+      }}
+    />
+  )
+}
+
 const QuestionNode = memo(function QuestionNode({ data: { item: q } }) {
   const { answer, seen } = useActions()
   const thread = useContext(Followups)[q.id]
@@ -223,7 +259,15 @@ const QuestionNode = memo(function QuestionNode({ data: { item: q } }) {
           ))}
         </div>
       )}
-      <Field as="textarea" className="bnote-input grow" rows={2} value={q.answer || ''} placeholder="Your answer…" onChange={(v) => answer(q.id, v)} aria-label={`Answer: ${q.text}`} />
+      <AnswerField
+        value={q.answer || ''}
+        label={q.text}
+        onCommit={(v) => {
+          if (v !== (q.answer || '')) answer(q.id, v)
+          setEditing(false)
+        }}
+        onStart={() => setEditing(true)}
+      />
       <Followup q={q} thread={thread} />
     </div>
   )
