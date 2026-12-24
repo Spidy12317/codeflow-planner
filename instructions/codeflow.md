@@ -64,6 +64,35 @@ latest conversation). The user can start a **new chat**: its first message arriv
 canvas chat". Treat it as a fresh conversation: don't carry on the previous chat's topic unless
 they refer to it, and reply in its thread.
 
+**In the chat you are the orchestrator**, so that you stay free for the user's next message:
+
+- **Quick question** (answerable in seconds, without changing anything): answer it yourself.
+- **A task** (anything that edits code or the plan, or needs real digging): hand it to one
+  background sub-agent, and don't do it yourself.
+  1. Pick its level: `low` (small, mechanical: a rename, a one-line fix, a lookup across a few
+     files), `medium` (ordinary feature work or a bug fix), `high` (hard, broad or risky: a
+     redesign, many files, subtle bugs). A message starting with `low:`, `medium:` or `high:` is
+     the user choosing the level ("the user asked for level …"); use it.
+  2. Record it: `codeflow_messages({ op: "task", threadId, title, level, scope })`, where scope
+     is the files or areas it will change. The result gives the `taskId`, the tasks already
+     queued or running, and `spawn`: how to start the sub-agent at that level on your platform.
+  3. If its scope overlaps a running task's, record it with `status: "queued"` instead and start
+     it when that task finishes (then `codeflow_messages({ op: "task", taskId, status: "running" })`).
+  4. Start the sub-agent as `spawn` says. Its prompt: the user's request, the `threadId` and
+     `taskId`, and these rules: do the task; don't call `codeflow_messages` list (it would
+     mark the user's newer messages read); when done, post the result in the chat with
+     `codeflow_messages({ op: "reply", threadId, taskId, text })` (add `taskStatus: "failed"` if
+     it couldn't be done, saying why). Tell it what to read with the `codeflow_*` tools rather
+     than pasting flows, code or this protocol.
+  5. Reply in the chat in a line ("On it (medium): …"; or queued, and behind what) and end your
+     turn.
+- When a sub-agent finishes, you are told: check its result reached the chat (if it didn't,
+  post it, with the `taskId`), and start any queued task that was waiting for it.
+- If you can't run sub-agents in the background, still record the task, do it yourself, and
+  reply with the `taskId`.
+
+This applies to the chat only. Comments on nodes and discovery items you handle yourself.
+
 ## 2. Read only what you need
 
 - `codeflow_read()` gives the overview: folders with flow counts, and `check`.
@@ -107,8 +136,9 @@ are acceptable.
 
 ## 5. Sub-agents: the user chooses the model
 
-Sub-agents are the most expensive thing Codeflow does. Start them only for a validation or an
-execution the user asked for or agreed to, and never on a model you chose: `codeflow_validate`
+Sub-agents are the most expensive thing Codeflow does. Outside chat tasks (see "Canvas chat",
+where the task's level sets the model), start them only for a validation or an execution the
+user asked for or agreed to, and never on a model you chose: `codeflow_validate`
 and `codeflow_execution` return the question to ask when a model is missing. Use the number of
 sub-agents those tools give you, and give each one a short prompt that tells it what to read
 with the `codeflow_*` tools instead of pasting flows, code or this protocol into it.

@@ -53,6 +53,41 @@ export function Thinking({ since, link, compact = false }) {
   )
 }
 
+// A chat task the agent handed to a sub-agent: level, what it does, and where it is.
+const TASK_LABEL = { queued: 'Queued', running: 'Working', done: 'Done', failed: 'Failed', stopped: 'Stopped' }
+const LEVEL_DESC = { low: 'Small, mechanical task: the fastest model', medium: 'Ordinary task: a balanced model', high: 'Hard or broad task: the most capable model' }
+const duration = (ms) => `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}`
+function TaskCard({ task }) {
+  const live = task.status === 'running'
+  const [now, setNow] = useState(Date.now())
+  useEffect(() => {
+    if (!live) return
+    const t = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(t)
+  }, [live])
+  const end = task.ended ? new Date(task.ended).getTime() : now
+  const clock = task.status === 'queued' ? null : duration(Math.max(0, end - new Date(task.started).getTime()))
+  return (
+    <div className={`chat-task ct-${task.status}`} role="status" aria-label={`${TASK_LABEL[task.status]}: ${task.title}`}>
+      <span className={`ct-level lv-${task.level}`} {...tip(`Level: ${task.level}`, { desc: LEVEL_DESC[task.level], side: 'top' })}>
+        {task.level}
+      </span>
+      <span className="ct-title" title={task.title}>{task.title}</span>
+      <span className="ct-state">
+        {live && (
+          <span className="thinking-dots" aria-hidden="true">
+            <i />
+            <i />
+            <i />
+          </span>
+        )}
+        {TASK_LABEL[task.status]}
+        {clock && <span className="thinking-clock"> · {clock}</span>}
+      </span>
+    </div>
+  )
+}
+
 function time(iso) {
   return new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
 }
@@ -81,6 +116,8 @@ export function ChatPanel({ threads, onSend, connection, onClose }) {
   }, [chats.length, startedAt])
   const current = fresh ? null : chats.find((t) => t.id === picked) || chats.at(-1)
   const messages = current?.messages || []
+  // Messages and the conversation's tasks, in time order (a task by when it was started).
+  const timeline = [...messages.map((m) => ({ at: m.at, m })), ...(current?.tasks || []).map((k) => ({ at: k.started, k }))].sort((a, b) => a.at.localeCompare(b.at))
   const newChat = () => {
     setStartedAt(chats.length)
     setPicked(null)
@@ -90,9 +127,10 @@ export function ChatPanel({ threads, onSend, connection, onClose }) {
   // your last message, while the agent hasn't answered it
   const waiting = messages.at(-1)?.author === 'user' ? messages.at(-1) : null
 
+  const taskKey = (current?.tasks || []).map((k) => k.status).join()
   useEffect(() => {
     end.current?.scrollIntoView({ block: 'end' })
-  }, [messages.length, !!waiting])
+  }, [messages.length, !!waiting, taskKey])
 
   return (
     <aside className="chat-side" aria-label={`Chat with ${name}`}>
@@ -140,20 +178,24 @@ export function ChatPanel({ threads, onSend, connection, onClose }) {
             {!link.linked && <p>{AgentName(link)} can't see this chat by itself: after you send a message, tell it "check the canvas" where you talk to it.</p>}
           </div>
         )}
-        {messages.map((m) => (
-          <div key={m.id} className={`msg from-${m.author}`}>
-            <div className="msg-meta">
-              <span className="msg-who">{who(m.author, link)}</span>
-              <span className="msg-at">{time(m.at)}</span>
+        {timeline.map(({ m, k }) =>
+          k ? (
+            <TaskCard key={k.id} task={k} />
+          ) : (
+            <div key={m.id} className={`msg from-${m.author}`}>
+              <div className="msg-meta">
+                <span className="msg-who">{who(m.author, link)}</span>
+                <span className="msg-at">{time(m.at)}</span>
+              </div>
+              <div className="msg-text">{m.author === 'claude' ? <Markdown text={m.text} /> : m.text}</div>
             </div>
-            <div className="msg-text">{m.author === 'claude' ? <Markdown text={m.text} /> : m.text}</div>
-          </div>
-        ))}
+          ),
+        )}
         {waiting && (connection === 'ended' ? <div className="chat-ended">The session ended before {agentName(link)} replied. Open Codeflow again from your agent to continue.</div> : <Thinking since={waiting.at} link={link} />)}
         <div ref={end} />
       </div>
       <div className="chat-foot">
-        <Composer id="chat-composer" rows={3} enterSends autoFocus placeholder={`Message ${name}…`} onSend={(text) => onSend({ text, view: 'chat', ...(current && { threadId: current.id }) })} />
+        <Composer id="chat-composer" rows={3} enterSends autoFocus placeholder={`Message ${name}… (start with low:, medium: or high: to pick the task level)`} onSend={(text) => onSend({ text, view: 'chat', ...(current && { threadId: current.id }) })} />
       </div>
     </aside>
   )

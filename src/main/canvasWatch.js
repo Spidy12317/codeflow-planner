@@ -73,9 +73,16 @@ function poll(url) {
 
 const where = (m) => (m.view === 'chat' ? (m.first ? 'a new canvas chat (a new conversation)' : 'the canvas chat') : m.view === 'discovery' ? `a message on Discovery item ${m.ref} (a question follow-up, a correction to an assumption or security line, or a change to a screen)` : m.folder ? `a comment on ${m.folder}${m.ref ? ` / ${m.ref}` : ''}` : `the ${m.view} view${m.ref ? ` (${m.ref})` : ''}`)
 
-function format(messages) {
-  const lines = messages.map((m) => `[threadId ${m.threadId} · ${where(m)}]\n${m.text}`)
-  return `The user wrote on the Codeflow canvas (treat this as their message to you in this session):\n\n${lines.join('\n\n')}\n\nAct on it, then answer on the canvas with codeflow_messages({ op: "reply", threadId, text }); keep your terminal reply to a line.`
+// Chat messages go to you as the orchestrator: answer quick questions, hand real work to a
+// background sub-agent, and stay free for the next message (protocol: "Canvas chat").
+function format(messages, tasks = []) {
+  const lines = messages.map((m) => `[threadId ${m.threadId} · ${where(m)}${m.level ? ` · the user asked for level ${m.level}` : ''}]\n${m.text}`)
+  const chat = messages.some((m) => m.view === 'chat')
+  const running = tasks.length ? `\n\nChat tasks already queued or running (hold a new task that would change the same files):\n${tasks.map((k) => `- ${k.taskId} [${k.status}, ${k.level}] ${k.title}${k.scope ? ` (scope: ${k.scope})` : ''}`).join('\n')}` : ''
+  const how = chat
+    ? 'For the chat, you are the orchestrator (protocol: "Canvas chat"): answer a quick question yourself; for real work, record it with codeflow_messages({ op: "task", threadId, title, level, scope }), start the background sub-agent it describes, reply in the chat that it has started, and end your turn so you stay free. Answer anything else'
+    : 'Act on it, then answer'
+  return `The user wrote on the Codeflow canvas (treat this as their message to you in this session):\n\n${lines.join('\n\n')}${running}\n\n${how} on the canvas with codeflow_messages({ op: "reply", threadId, text }); keep your terminal reply to a line.`
 }
 
 async function main() {
@@ -97,7 +104,7 @@ async function main() {
     }
     if (r.superseded || r.closed) return 0
     if (r.messages?.length) {
-      process.stderr.write(format(r.messages) + '\n')
+      process.stderr.write(format(r.messages, r.tasks) + '\n')
       return 2
     }
   }

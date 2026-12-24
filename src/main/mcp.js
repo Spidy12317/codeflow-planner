@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { registerTools } from '../adapters/mcp/tools.js'
+import { stopStaleChatTasks } from '../application/usecases/threads.js'
 import { agentOf } from '../adapters/mcp/agent.js'
 import { openProject } from '../application/usecases/openProject.js'
 import { PLAN_FORMAT } from '../domain/plan/format.js'
@@ -82,6 +83,8 @@ const session = {
     let opened = false
     if (!session.ui) {
       if (!STATIC_DIR) throw new Error('Canvas not built: run npm run build in the codeflow-planner repo')
+      // A new session can't finish an earlier one's chat sub-agents: mark them stopped.
+      stopStaleChatTasks(ctx)
       session.ui = await startUiServer(ctx, { staticDir: STATIC_DIR })
       // claudePid: the agent process that owns this canvas; its canvas watcher checks it.
       fs.writeFileSync(sessionFile, JSON.stringify({ url: session.ui.url, pid: process.pid, claudePid: process.ppid, started: new Date().toISOString() }) + '\n')
