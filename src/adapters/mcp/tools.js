@@ -6,7 +6,9 @@ import { readPlan } from '../../application/usecases/readPlan.js'
 import { writeFlow } from '../../application/usecases/writeFlow.js'
 import { editTab } from '../../application/usecases/editTab.js'
 import { generateFlows } from '../../application/usecases/generateFlows.js'
-import { listMessages, postMessage } from '../../application/usecases/threads.js'
+import { listMessages, postMessage, recordTask, runningTasks } from '../../application/usecases/threads.js'
+import { LEVELS, TASK_STATUS } from '../../domain/plan/chatTasks.js'
+import { agentOf, spawnHint } from './agent.js'
 import { updateProject } from '../../application/usecases/openProject.js'
 import { syncPlan } from '../../application/usecases/syncPlan.js'
 import { scaffoldProject } from '../../application/usecases/scaffoldProject.js'
@@ -328,9 +330,9 @@ export function registerTools(server, session) {
 
   server.tool(
     'codeflow_messages',
-    'Canvas threads. op list (default): the user\'s messages with the node, class or task each is about; include defaults to threads awaiting your reply. op reply: reply in a thread (threadId), or start one on a node (folder + ref); resolve closes the thread.',
+    'Canvas threads. op list (default): the user\'s messages with the node, class or task each is about; include defaults to threads awaiting your reply. op reply: reply in a thread (threadId), or start one on a node (folder + ref); resolve closes the thread; taskId: this reply is that chat task\'s result and ends it (taskStatus failed if it did not work). op task: record a chat task you hand to a sub-agent (threadId, title, level, scope; status queued when it must wait for a running task) or change one (taskId + status/fields); returns the taskId, the tasks already queued or running, and how to start the sub-agent at that level. op tasks: the queued and running chat tasks.',
     {
-      op: z.enum(['list', 'reply']).optional(),
+      op: z.enum(['list', 'reply', 'task', 'tasks']).optional(),
       include: z.enum(['awaiting', 'open', 'all']).optional(),
       text: z.string().min(1).optional(),
       threadId: z.string().optional(),
@@ -338,17 +340,31 @@ export function registerTools(server, session) {
       ref: z.string().optional(),
       view: z.enum(['flows', 'classes', 'execution', 'discovery', 'chat']).optional().describe('for a new thread on a class, task or discovery item; chat: the canvas chat'),
       resolve: z.boolean().optional(),
+      taskId: z.string().optional().describe('reply: the task this reply finishes; task: the task to change'),
+      taskStatus: z.enum(['done', 'failed']).optional().describe('reply with taskId: how the task ended (default done)'),
+      title: z.string().optional().describe('task: what the sub-agent does, in a few words'),
+      level: z.enum(LEVELS).optional().describe('task: low (small, mechanical), medium (ordinary work), high (hard or broad); the user\'s prefix wins'),
+      scope: z.string().optional().describe('task: the files or areas it will change, to spot overlaps'),
+      status: z.enum(TASK_STATUS).optional().describe('task: queued | running (default) | done | failed | stopped'),
     },
-    run(({ op, include, ...args }) => {
+    run(({ op, include, taskId, taskStatus, title, level, scope, status, ...args }) => {
+      if (op === 'tasks') return runningTasks(ctx())
+      if (op === 'task') {
+        const others = runningTasks(ctx()).filter((k) => k.taskId !== taskId)
+        const { task } = recordTask(ctx(), { taskId, threadId: args.threadId, title, level, scope, status })
+        const agent = agentOf(server.server.getClientVersion?.()?.name).name
+        return { taskId: task.id, status: task.status, level: task.level, ...(!taskId && { others, spawn: spawnHint(agent, task.level) }) }
+      }
       if (op !== 'reply') {
         const list = listMessages(ctx(), include)
         session.handled?.(list.map((t) => t.threadId))
         return list
       }
       if (!args.text) throw new Error('reply needs text')
-      const { thread } = postMessage(ctx(), { ...args, author: 'claude' })
-      session.handled?.([thread.id])
-      return { ok: true, threadId: thread.id, status: thread.status }
+      // A reply doesn't mark the thread's queued messages handled: one the user sent while you
+      // worked is still unread, and must still wake you.
+      const { thread, task } = postMessage(ctx(), { ...args, author: 'claude', taskId, taskStatus })
+      return { ok: true, threadId: thread.id, status: thread.status, ...(task && { task: { taskId: task.id, status: task.status } }) }
     }),
   )
 }

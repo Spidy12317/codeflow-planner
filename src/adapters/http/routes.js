@@ -1,7 +1,8 @@
 import { loadPlan } from '../../application/usecases/readPlan.js'
 import { saveTab } from '../../application/usecases/writeFlow.js'
 import { previewFlows, scanFolder } from '../../application/usecases/generateFlows.js'
-import { changeThreadStatus, postMessage } from '../../application/usecases/threads.js'
+import { changeThreadStatus, postMessage, runningTasks } from '../../application/usecases/threads.js'
+import { levelPrefix } from '../../domain/plan/chatTasks.js'
 import { refreshClassModel } from '../../application/usecases/classModel.js'
 import { updateProject } from '../../application/usecases/openProject.js'
 import { createInbox } from './inbox.js'
@@ -88,7 +89,13 @@ export function createApi(ctx, { extra = {} } = {}) {
   // told to check the canvas, and the canvas says so.
   let agent = { name: null, wakes: false }
   const link = (listening = inbox.listening) => ({ listening, linked: listening || inbox.seen || agent.wakes, agent: agent.name })
-  const inbox = createInbox({ onListening: (listening) => broadcast('link', JSON.stringify(link(listening))) })
+  const inbox = createInbox({
+    onListening: (listening) => broadcast('link', JSON.stringify(link(listening))),
+    context: () => {
+      const tasks = runningTasks(ctx)
+      return tasks.length ? { tasks } : {}
+    },
+  })
   const ping = setInterval(() => clients.forEach((res) => res.write(': ping\n\n')), 25000)
 
   // Handles a request whose path has the /api prefix removed. Returns false if not an API route.
@@ -118,7 +125,9 @@ export function createApi(ctx, { extra = {} } = {}) {
       if (route === 'POST /messages') {
         const { thread, write } = postMessage(ctx, { ...(await readBody(req)), author: 'user', resolve: false })
         remember(write)
-        inbox.push({ threadId: thread.id, view: thread.view || 'flows', folder: thread.folder, ref: thread.ref, text: thread.messages.at(-1).text, first: thread.messages.length === 1 })
+        const text = thread.messages.at(-1).text
+        const { level } = thread.view === 'chat' ? levelPrefix(text) : {}
+        inbox.push({ threadId: thread.id, view: thread.view || 'flows', folder: thread.folder, ref: thread.ref, text, first: thread.messages.length === 1, ...(level && { level }) })
         return send(res, 200, thread)
       }
       if (route === 'POST /threads/status') {

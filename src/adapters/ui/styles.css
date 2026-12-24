@@ -1209,6 +1209,19 @@ button:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--indigo
 .thinking-dots i:nth-child(3) { animation-delay: 0.3s; }
 @keyframes thinking-bounce { 0%, 60%, 100% { transform: translateY(0); opacity: 0.45; } 30% { transform: translateY(-4px); opacity: 1; } }
 .thinking-clock { color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.chat-task { align-self: stretch; display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-radius: 9px; border: 1px dashed var(--line); background: var(--surface); font-size: 12px; color: var(--ink-2); animation: chat-in 160ms ease; }
+.chat-task.ct-done { border-style: solid; border-color: var(--green-line); background: var(--green-soft); }
+.chat-task.ct-failed { border-style: solid; border-color: var(--rose-line); background: var(--rose-soft); }
+.chat-task.ct-stopped { opacity: 0.7; }
+.ct-level { flex: none; text-transform: uppercase; letter-spacing: 0.04em; font-size: 9.5px; font-weight: 700; padding: 2px 6px; border-radius: 5px; border: 1px solid var(--line); color: var(--ink-2); }
+.ct-level.lv-low { background: var(--green-soft); border-color: var(--green-line); color: var(--green-ink); }
+.ct-level.lv-medium { background: var(--indigo-soft); border-color: var(--indigo-line); color: var(--indigo-ink); }
+.ct-level.lv-high { background: var(--amber-soft); border-color: var(--amber-line); color: var(--amber-ink); }
+.ct-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); font-weight: 600; }
+.ct-state { flex: none; display: inline-flex; align-items: center; gap: 6px; font-size: 11px; }
+.ct-state .thinking-dots i { width: 4px; height: 4px; }
+.ct-done .ct-state { color: var(--green-ink); }
+.ct-failed .ct-state { color: var(--rose-ink); }
 .chat-ended { align-self: flex-start; font-size: 12px; color: var(--rose-ink); background: var(--rose-soft); border-radius: 8px; padding: 7px 10px; }
 @media (prefers-reduced-motion: reduce) { .thinking-dots i { animation: none; opacity: 0.8; } .thinking { animation: none; } }
 
